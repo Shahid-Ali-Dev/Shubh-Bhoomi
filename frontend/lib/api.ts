@@ -1,0 +1,141 @@
+// frontend/lib/api.ts
+import type {
+  HealthResponse,
+  JobStatusResponse,
+  PresetsResponse,
+  SnapshotResponse,
+  UpdateRequestPayload,
+} from "./types";
+
+export const BACKEND_BASE_URL = (
+  process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000"
+).replace(/\/+$/, "");
+
+export const DEFAULT_PRESETS: PresetsResponse = {
+  presets: [
+    {
+      hs_code: "281511",
+      label: "Caustic Soda Flakes",
+      product_name: "Solid Caustic Soda (Sodium Hydroxide Flakes/Pearls)",
+    },
+    {
+      hs_code: "2840",
+      label: "Borax / Borates",
+      product_name: "Borax (Disodium Tetraborate & Related Borates)",
+    },
+    {
+      hs_code: "130120",
+      label: "Gum Arabic / Powder",
+      product_name: "Gum Arabic / Gum Acacia Powder",
+    },
+  ],
+  focus_countries: ["Nigeria", "Tanzania", "South Africa", "Kenya", "Egypt"],
+  selection_modes: [
+    { id: "focus_markets", label: "Shubh Bhoomi Focus Markets (Africa)" },
+    { id: "global_top_n", label: "Global Top N Importers (UN Comtrade)" },
+  ],
+};
+
+async function parseErrorDetail(resp: Response, fallback: string): Promise<string> {
+  try {
+    const json = (await resp.json()) as { detail?: string; error?: string };
+    return json.detail || json.error || fallback;
+  } catch {
+    return `${fallback} (HTTP ${resp.status})`;
+  }
+}
+
+export async function fetchSnapshot(fresh = false): Promise<SnapshotResponse> {
+  const url = fresh ? "/api/snapshot?fresh=1" : "/api/snapshot";
+  const resp = await fetch(url, { cache: "no-store" });
+  if (!resp.ok) {
+    throw new Error(await parseErrorDetail(resp, "Unable to load saved Google Sheet snapshot"));
+  }
+  return (await resp.json()) as SnapshotResponse;
+}
+
+export async function fetchPresets(): Promise<PresetsResponse> {
+  try {
+    const resp = await fetch(`${BACKEND_BASE_URL}/api/presets`, { cache: "no-store" });
+    if (!resp.ok) return DEFAULT_PRESETS;
+    return (await resp.json()) as PresetsResponse;
+  } catch {
+    return DEFAULT_PRESETS;
+  }
+}
+
+export async function pingBackendHealth(): Promise<HealthResponse | null> {
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 75000);
+    const resp = await fetch(`${BACKEND_BASE_URL}/api/health`, {
+      cache: "no-store",
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (!resp.ok) return null;
+    return (await resp.json()) as HealthResponse;
+  } catch {
+    return null;
+  }
+}
+
+export async function startResearchJob(
+  payload: UpdateRequestPayload,
+  passcode: string
+): Promise<JobStatusResponse> {
+  const resp = await fetch(`${BACKEND_BASE_URL}/api/jobs/run`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-Demo-Passcode": passcode,
+    },
+    body: JSON.stringify(payload),
+  });
+  if (!resp.ok) {
+    throw new Error(await parseErrorDetail(resp, "Could not start research job"));
+  }
+  return (await resp.json()) as JobStatusResponse;
+}
+
+export async function fetchJobStatus(jobId: string): Promise<JobStatusResponse> {
+  const resp = await fetch(`${BACKEND_BASE_URL}/api/jobs/${encodeURIComponent(jobId)}`, {
+    cache: "no-store",
+  });
+  if (!resp.ok) {
+    throw new Error(await parseErrorDetail(resp, "Failed to poll job status"));
+  }
+  return (await resp.json()) as JobStatusResponse;
+}
+
+export async function downloadExcelFile(): Promise<void> {
+  const resp = await fetch(`${BACKEND_BASE_URL}/api/export/xlsx`, { cache: "no-store" });
+  if (!resp.ok) {
+    throw new Error(await parseErrorDetail(resp, "Excel export failed"));
+  }
+  const blob = await resp.blob();
+  const objectUrl = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = objectUrl;
+  link.download = "shubh_bhoomi_trade_intel.xlsx";
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(objectUrl);
+}
+
+export function formatUsdCompact(value: number): string {
+  if (!value) return "$0";
+  if (value >= 1_000_000_000) return `$${(value / 1_000_000_000).toFixed(2)}B`;
+  if (value >= 1_000_000) return `$${(value / 1_000_000).toFixed(2)}M`;
+  if (value >= 1_000) return `$${(value / 1_000).toFixed(1)}K`;
+  return `$${value.toLocaleString("en-US")}`;
+}
+
+export function formatUsdFull(value: number): string {
+  return new Intl.NumberFormat("en-US", {
+    style: "currency",
+    currency: "USD",
+    maximumFractionDigits: 0,
+  }).format(value || 0);
+}

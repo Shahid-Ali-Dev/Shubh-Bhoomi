@@ -1,0 +1,85 @@
+# backend/app/schemas.py
+from typing import Dict, List, Literal, Optional
+
+from pydantic import BaseModel, Field, field_validator
+
+
+# ==========================================
+# LLM STRUCTURED OUTPUT SCHEMAS
+# ==========================================
+class BuyerRecord(BaseModel):
+    company_name: str = Field(
+        description="Official registered name of the bulk B2B importing/buying company operating inside the target country."
+    )
+    country: str = Field(description="Target country where this buyer operates.")
+    industry_sector: str = Field(
+        description="Specific manufacturing, edible oil, soap/detergent, water treatment, mining, or bulk chemical distribution sector."
+    )
+    website: str = Field(
+        description="Official corporate website URL starting with https:// or http:// (empty string if not confirmed)."
+    )
+    contact_role_or_email: str = Field(
+        description="Public email or phone number found in the snippet, or empty string if absent."
+    )
+    verification_source: str = Field(
+        description="Exact https:// URL copied verbatim from the provided search results."
+    )
+
+
+class BuyerList(BaseModel):
+    buyers: List[BuyerRecord]
+
+
+class AIInsightsPayload(BaseModel):
+    executive_summary: str = Field(
+        description="2-3 sentence executive summary grounded strictly in the provided trade totals, supplier shares, and buyer results."
+    )
+    top_priority_market: str = Field(
+        description="Single recommended lead export market name followed by a short 1-sentence reason."
+    )
+    outreach_priority: List[str] = Field(
+        description="3-5 prioritized buyer names from the dataset with a concise 1-line outreach hook each (mention COA/SDS, WhatsApp, or dual-product overlap when present)."
+    )
+    risks_and_gaps: List[str] = Field(
+        description="2-4 concrete risks, pricing competitors, or contact verification gaps observed in the dataset."
+    )
+    thirty_day_plan: List[str] = Field(
+        description="3 short milestones (Week 1-2, Week 3, Week 4) to validate export orders in 30 days."
+    )
+
+
+# ==========================================
+# API REQUEST / RESPONSE SCHEMAS
+# ==========================================
+class UpdateRequest(BaseModel):
+    hs_code: str = Field(default="281511", description="4-to-6 digit HS code (e.g., 281511, 2840, 130120).")
+    product_name: str = Field(default="", description="Optional custom commodity name when using a non-preset HS code.")
+    period: str = Field(default="2024", pattern=r"^\d{4}$")
+    selection_mode: Literal["focus_markets", "global_top_n"] = "focus_markets"
+    top_n_countries: int = Field(default=3, ge=1, le=5)
+    buyers_per_country: int = Field(default=3, ge=1, le=5)
+    refresh_markets: bool = False
+    refresh_buyers: bool = True
+    generate_insights: bool = True
+    sync_sheets: bool = True
+
+    @field_validator("hs_code")
+    @classmethod
+    def validate_hs_code(cls, v: str) -> str:
+        code = v.strip()
+        if not code.isdigit() or not (4 <= len(code) <= 6):
+            raise ValueError("hs_code must be a 4-to-6 digit numeric string (e.g., 281511 or 2840).")
+        return code
+
+
+class JobStatus(BaseModel):
+    job_id: str
+    status: Literal["queued", "running", "completed", "failed"]
+    step: str
+    progress_pct: int = Field(ge=0, le=100)
+    started_at: str
+    finished_at: Optional[str] = None
+    runtime_sec: Optional[float] = None
+    logs: List[str] = Field(default_factory=list)
+    summary: Optional[Dict] = None
+    error: Optional[str] = None

@@ -1,0 +1,59 @@
+# ==============================
+# Secrets & Credentials (CRITICAL)
+# ==============================
+.env
+.env.*
+!.env.example
+service_account.json
+*service*account*.json
+*credentials*.json
+*.pem
+*.key
+
+# ==============================
+# Local Pipeline Caches & Outputs
+# ==============================
+comtrade_cache.json
+buyers_cache.json
+*_cache.json
+*.xlsx
+*.xls
+
+# ==============================
+# Python / Backend
+# ==============================
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# ==============================
+# Node / Next.js / Frontend
+# ==============================
+frontend/node_modules/
+node_modules/
+frontend/.next/
+.next/
+frontend/out/
+out/
+frontend/build/
+*.tsbuildinfo
+next-env.d.ts
+npm-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# ==============================
+# OS & Editor Artifacts
+# ==============================
+.DS_Store
+Thumbs.db
+Desktop.ini
+.vscode/
+.idea/
+*.log
