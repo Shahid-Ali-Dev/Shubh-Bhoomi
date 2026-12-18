@@ -6,7 +6,7 @@ An automated B2B export research pipeline and executive dashboard built for **Sh
 > - **Dashboard (Vercel):** `https://shubh-bhoomi.vercel.app`
 > - **API Docs (Render):** `https://shubh-bhoomi.onrender.com/docs`
 > - **Live Google Sheet:** `https://docs.google.com/spreadsheets/d/1MXwrSgyuMpYeQDM3bBUyKkvpKJSK9EsnG9QSaKY39t0`
-> - **2-Min Walkthrough Video:** `https://your-demo-video-link`
+> - **Walkthrough Video:** `https://drive.google.com/file/d/1eGYgJJQJYZqjon9J-4kkxK1Ccjj_5UYu/view?usp=sharing`
 > - **Demo Update Passcode:** *Shared separately in submission message*
 
 ---
