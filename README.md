@@ -2,7 +2,7 @@
 
 An automated B2B export research pipeline and executive dashboard built for **Shubh Bhoomi** to identify high-potential overseas markets, discover and verify industrial chemical buyers, enrich direct outreach contacts, and generate AI go-to-market recommendations — all persisted in **Google Sheets**.
 
-> **Live Links** *(update after deployment)*
+> **Live Links**
 > - **Dashboard (Vercel):** `https://shubh-bhoomi.vercel.app`
 > - **API Docs (Render):** `https://shubh-bhoomi.onrender.com/docs`
 > - **Live Google Sheet:** `https://docs.google.com/spreadsheets/d/1MXwrSgyuMpYeQDM3bBUyKkvpKJSK9EsnG9QSaKY39t0`
