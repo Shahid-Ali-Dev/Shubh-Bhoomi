@@ -1,5 +1,5 @@
 # backend/app/schemas.py
-from typing import Dict, List, Literal, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -83,3 +83,36 @@ class JobStatus(BaseModel):
     logs: List[str] = Field(default_factory=list)
     summary: Optional[Dict] = None
     error: Optional[str] = None
+
+
+class RefreshInsightsRequest(BaseModel):
+    focus_prompt: str = Field(
+        default="",
+        max_length=300,
+        description="Optional strategic focus or angle for regenerating AI recommendations.",
+    )
+
+
+class ChatMessageInput(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str = Field(..., min_length=1, max_length=4000)
+
+
+class ChatRequest(BaseModel):
+    message: str = Field(..., min_length=1, max_length=2000)
+    history: List[ChatMessageInput] = Field(default_factory=list, max_length=20)
+    snapshot_context: Optional[Dict[str, Any]] = None
+
+
+class AgentStepTrace(BaseModel):
+    tool: str
+    args: Dict[str, Any] = Field(default_factory=dict)
+    summary: str
+    ok: bool = True
+
+
+class ChatResponse(BaseModel):
+    reply: str
+    model_used: str
+    tool_steps: List[AgentStepTrace] = Field(default_factory=list)
+    sources_used: List[str] = Field(default_factory=list)

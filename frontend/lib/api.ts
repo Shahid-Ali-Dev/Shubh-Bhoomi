@@ -1,11 +1,34 @@
 // frontend/lib/api.ts
 import type {
+  ChatApiResponse,
   HealthResponse,
   JobStatusResponse,
   PresetsResponse,
+  RefreshInsightsResponse,
   SnapshotResponse,
   UpdateRequestPayload,
 } from "./types";
+
+const PASSCODE_STORAGE_KEY = "sb_demo_passcode";
+
+export function getStoredPasscode(): string {
+  if (typeof window === "undefined") return "";
+  try {
+    return window.sessionStorage.getItem(PASSCODE_STORAGE_KEY) || "";
+  } catch {
+    return "";
+  }
+}
+
+export function setStoredPasscode(value: string): void {
+  if (typeof window === "undefined") return;
+  try {
+    if (value) window.sessionStorage.setItem(PASSCODE_STORAGE_KEY, value);
+    else window.sessionStorage.removeItem(PASSCODE_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors in restricted contexts
+  }
+}
 
 export const BACKEND_BASE_URL = (
   process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000"
@@ -64,10 +87,10 @@ export async function fetchPresets(): Promise<PresetsResponse> {
   }
 }
 
-export async function pingBackendHealth(): Promise<HealthResponse | null> {
+export async function pingBackendHealth(timeoutMs = 75000): Promise<HealthResponse | null> {
   try {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 75000);
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
     const resp = await fetch(`${BACKEND_BASE_URL}/api/health`, {
       cache: "no-store",
       signal: controller.signal,
@@ -78,6 +101,42 @@ export async function pingBackendHealth(): Promise<HealthResponse | null> {
   } catch {
     return null;
   }
+}
+
+export async function refreshAiInsights(
+  passcode: string,
+  focusPrompt = ""
+): Promise<RefreshInsightsResponse> {
+  const resp = await fetch(`${BACKEND_BASE_URL}/api/insights/refresh`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-Demo-Passcode": passcode,
+    },
+    body: JSON.stringify({ focus_prompt: focusPrompt }),
+  });
+  if (!resp.ok) {
+    throw new Error(await parseErrorDetail(resp, "Could not regenerate AI recommendations"));
+  }
+  return (await resp.json()) as RefreshInsightsResponse;
+}
+
+export async function sendAiChatMessage(payload: {
+  message: string;
+  history: { role: "user" | "assistant"; content: string }[];
+  snapshot_context?: SnapshotResponse | null;
+}): Promise<ChatApiResponse> {
+  const resp = await fetch(`${BACKEND_BASE_URL}/api/chat`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+  if (!resp.ok) {
+    throw new Error(await parseErrorDetail(resp, "AI Copilot request failed"));
+  }
+  return (await resp.json()) as ChatApiResponse;
 }
 
 export async function startResearchJob(

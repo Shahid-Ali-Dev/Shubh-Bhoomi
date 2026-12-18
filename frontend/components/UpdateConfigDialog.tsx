@@ -16,10 +16,13 @@ import {
 } from "lucide-react";
 import {
   fetchJobStatus,
+  getStoredPasscode,
   pingBackendHealth,
+  setStoredPasscode,
   startResearchJob,
 } from "@/lib/api";
 import type {
+  BackendStatus,
   JobStatusResponse,
   PresetsResponse,
   UpdateRequestPayload,
@@ -31,6 +34,7 @@ interface UpdateConfigDialogProps {
   onClose: () => void;
   onCompleted: () => Promise<void>;
   onJobUpdate?: (job: JobStatusResponse | null) => void;
+  onBackendStatusChange?: (status: BackendStatus, passcodeRequired?: boolean) => void;
 }
 
 function formatElapsed(totalSeconds: number): string {
@@ -45,6 +49,7 @@ export default function UpdateConfigDialog({
   onClose,
   onCompleted,
   onJobUpdate,
+  onBackendStatusChange,
 }: UpdateConfigDialogProps) {
   const [selectedHs, setSelectedHs] = useState("281511");
   const [useCustomHs, setUseCustomHs] = useState(false);
@@ -60,10 +65,10 @@ export default function UpdateConfigDialog({
   const [refreshBuyers, setRefreshBuyers] = useState(true);
   const [generateInsights, setGenerateInsights] = useState(true);
   const [syncSheets, setSyncSheets] = useState(true);
-  const [passcode, setPasscode] = useState("");
+  const [passcode, setPasscode] = useState(() => getStoredPasscode());
   const [showPasscode, setShowPasscode] = useState(false);
 
-  const [engineState, setEngineState] = useState<"checking" | "ready" | "sleeping">("checking");
+  const [engineState, setEngineState] = useState<BackendStatus>("checking");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
   const [job, setJob] = useState<JobStatusResponse | null>(null);
@@ -87,8 +92,11 @@ export default function UpdateConfigDialog({
 
   const checkHealth = () => {
     setEngineState("checking");
+    onBackendStatusChange?.("checking");
     pingBackendHealth().then((health) => {
-      setEngineState(health?.status === "ok" ? "ready" : "sleeping");
+      const next: BackendStatus = health?.status === "ok" ? "ready" : "sleeping";
+      setEngineState(next);
+      onBackendStatusChange?.(next, health?.passcode_required);
     });
   };
 
@@ -96,15 +104,18 @@ export default function UpdateConfigDialog({
   useEffect(() => {
     if (!open) return;
     let active = true;
-    setEngineState("checking");
     pingBackendHealth().then((health) => {
       if (!active) return;
-      setEngineState(health?.status === "ok" ? "ready" : "sleeping");
+      const saved = getStoredPasscode();
+      if (saved) setPasscode((prev) => prev || saved);
+      const next: BackendStatus = health?.status === "ok" ? "ready" : "sleeping";
+      setEngineState(next);
+      onBackendStatusChange?.(next, health?.passcode_required);
     });
     return () => {
       active = false;
     };
-  }, [open]);
+  }, [open, onBackendStatusChange]);
 
   // Lock background page scroll while dialog is open (with scrollbar width compensation)
   useEffect(() => {
@@ -199,6 +210,7 @@ export default function UpdateConfigDialog({
       pollFailuresRef.current = 0;
 
       const started = await startResearchJob(payload, passcode);
+      if (passcode) setStoredPasscode(passcode);
       setJob(started);
       onJobUpdateRef.current?.(started);
 
@@ -240,7 +252,7 @@ export default function UpdateConfigDialog({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 p-4 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/55 p-0 backdrop-blur-xs sm:items-center sm:p-4"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -249,10 +261,10 @@ export default function UpdateConfigDialog({
         role="dialog"
         aria-modal="true"
         aria-labelledby="update-dialog-title"
-        className="relative flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl"
+        className="relative flex max-h-[92dvh] w-full max-w-2xl flex-col overflow-hidden rounded-t-2xl border border-slate-200 bg-white shadow-2xl sm:rounded-2xl"
       >
         {/* Sticky Header */}
-        <div className="flex shrink-0 items-start justify-between gap-4 border-b border-slate-200 px-6 py-4">
+        <div className="flex shrink-0 items-start justify-between gap-4 border-b border-slate-200 px-4 py-3.5 sm:px-6 sm:py-4">
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <h2 id="update-dialog-title" className="text-base font-bold text-slate-900">
@@ -308,7 +320,7 @@ export default function UpdateConfigDialog({
         </div>
 
         {/* Scrollable Body */}
-        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-6 py-5">
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4 sm:px-6 sm:py-5">
           <form id="update-research-form" onSubmit={handleRun} className="space-y-5">
             {/* Domain Presets */}
             <div>
@@ -587,7 +599,7 @@ export default function UpdateConfigDialog({
         </div>
 
         {/* Sticky Footer */}
-        <div className="flex shrink-0 items-center justify-between gap-2 border-t border-slate-200 bg-slate-50/80 px-6 py-3.5">
+        <div className="flex shrink-0 items-center justify-between gap-2 border-t border-slate-200 bg-slate-50/80 px-4 py-3 sm:px-6 sm:py-3.5">
           <p className="text-[11px] text-slate-500">
             {isRunning
               ? "Safe to minimize — pipeline continues in the background."

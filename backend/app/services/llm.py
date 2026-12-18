@@ -29,7 +29,7 @@ _cooldown_lock = threading.Lock()
 _unavailable_until: Dict[str, float] = {}
 
 
-def _is_on_cooldown(label: str) -> bool:
+def is_model_on_cooldown(label: str) -> bool:
     with _cooldown_lock:
         until = _unavailable_until.get(label, 0.0)
         if until <= time.time():
@@ -38,7 +38,7 @@ def _is_on_cooldown(label: str) -> bool:
         return True
 
 
-def _mark_cooldown(label: str, seconds: int = MODEL_COOLDOWN_SECONDS) -> None:
+def mark_model_cooldown(label: str, seconds: int = MODEL_COOLDOWN_SECONDS) -> None:
     with _cooldown_lock:
         _unavailable_until[label] = time.time() + seconds
 
@@ -123,7 +123,7 @@ def _run_with_fallback(
             return None
         for model in GEMINI_FALLBACK_MODELS:
             label = f"gemini/{model}"
-            if _is_on_cooldown(label):
+            if is_model_on_cooldown(label):
                 continue
             try:
                 log_fn(f"   [LLM] Trying Gemini: {model}...")
@@ -132,7 +132,7 @@ def _run_with_fallback(
             except genai_errors.APIError as e:
                 code = getattr(e, "code", None)
                 if code in (404, 429, 500, 503, 504):
-                    _mark_cooldown(label)
+                    mark_model_cooldown(label)
                     log_fn(f"   [FALLBACK] {model} HTTP {code} (cooldown {MODEL_COOLDOWN_SECONDS}s)")
                 else:
                     log_fn(f"   [FALLBACK] {model} failed -> {str(e)[:90]}")
@@ -148,14 +148,14 @@ def _run_with_fallback(
             return None
         for model in GROQ_FALLBACK_MODELS:
             label = f"groq/{model}"
-            if _is_on_cooldown(label):
+            if is_model_on_cooldown(label):
                 continue
             try:
                 log_fn(f"   [LLM] Trying Groq: {model}...")
                 parsed = _call_groq_structured(model, prompt, schema_cls, system_role)
                 return parsed, label
             except Exception as e:
-                _mark_cooldown(label)
+                mark_model_cooldown(label)
                 errors_seen.append(f"{label}: {type(e).__name__} ({str(e)[:80]})")
                 log_fn(f"   [FALLBACK] groq/{model} failed -> {str(e)[:90]}")
         return None
@@ -190,6 +190,7 @@ def generate_ai_insights_with_fallback(
     df_markets: pd.DataFrame,
     df_buyers: pd.DataFrame,
     log_fn: Callable[[str], None] = print,
+    focus_prompt: str = "",
 ) -> Tuple[AIInsightsPayload, str]:
     markets_json = df_markets.drop(columns=["Primary API Endpoint"], errors="ignore").to_dict(orient="records")
     buyer_cols = [
@@ -199,11 +200,18 @@ def generate_ai_insights_with_fallback(
     available_cols = [c for c in buyer_cols if c in df_buyers.columns]
     buyers_json = df_buyers[available_cols].to_dict(orient="records") if not df_buyers.empty else []
 
+    focus_clause = (
+        f"\nAdditional strategic focus requested by user: {focus_prompt.strip()}\n"
+        if focus_prompt and focus_prompt.strip()
+        else ""
+    )
+
     prompt = (
         f"You are advising Shubh Bhoomi (a Delhi-based business group expanding into Indian industrial chemical "
         f"and gum powder exports) on exporting {product_name} (HS {hs_code}).\n"
         f"Based STRICTLY on the verified market statistics and buyer list below, generate crisp, practical "
-        f"go-to-market recommendations. Never invent numbers or companies absent from the data.\n\n"
+        f"go-to-market recommendations. Never invent numbers or companies absent from the data."
+        f"{focus_clause}\n\n"
         f"MARKETS DATA:\n{json.dumps(markets_json, indent=2)}\n\n"
         f"VERIFIED BUYERS DATA:\n{json.dumps(buyers_json, indent=2)}"
     )

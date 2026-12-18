@@ -8,20 +8,65 @@ import {
   downloadExcelFile,
   fetchPresets,
   fetchSnapshot,
+  pingBackendHealth,
 } from "@/lib/api";
+import {
+  buildExecutiveMarkdownReport,
+  downloadBuyersCsv,
+  downloadMarketsCsv,
+  downloadSnapshotJson,
+  triggerBlobDownload,
+} from "@/lib/downloads";
 import type {
+  BackendStatus,
+  BuyerRow,
+  InsightsData,
   JobStatusResponse,
+  MarketRow,
   PresetsResponse,
   SnapshotResponse,
 } from "@/lib/types";
+import AiCopilotDrawer from "./AiCopilotDrawer";
 import AiInsightsPanel from "./AiInsightsPanel";
+import AiMascot from "./AiMascot";
 import BuyersTable from "./BuyersTable";
 import ChartsGrid from "./ChartsGrid";
 import KpiStrip from "./KpiStrip";
 import MarketCards from "./MarketCards";
 import SourcesHistoryTabs from "./SourcesHistoryTabs";
-import TopBar from "./TopBar";
+import TopBar, { type DashboardExportFormat } from "./TopBar";
 import UpdateConfigDialog from "./UpdateConfigDialog";
+
+function DashboardSkeleton() {
+  return (
+    <div className="space-y-6">
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        {Array.from({ length: 4 }).map((_, i) => (
+          <div key={i} className="h-28 animate-pulse rounded-xl border border-slate-200 bg-white p-5">
+            <div className="h-3 w-28 rounded bg-slate-200" />
+            <div className="mt-4 h-7 w-20 rounded bg-slate-200" />
+            <div className="mt-3 h-2.5 w-40 rounded bg-slate-100" />
+          </div>
+        ))}
+      </div>
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+        {Array.from({ length: 3 }).map((_, i) => (
+          <div key={i} className="h-72 animate-pulse rounded-xl border border-slate-200 bg-white p-5">
+            <div className="h-3.5 w-36 rounded bg-slate-200" />
+            <div className="mt-5 h-52 rounded-lg bg-slate-100" />
+          </div>
+        ))}
+      </div>
+      <div className="h-56 animate-pulse rounded-xl border border-slate-200 bg-white p-6">
+        <div className="h-4 w-48 rounded bg-slate-200" />
+        <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-3">
+          <div className="h-32 rounded-lg bg-slate-100 lg:col-span-2" />
+          <div className="h-32 rounded-lg bg-slate-100" />
+        </div>
+      </div>
+    </div>
+  );
+}
 
 export default function DashboardClient() {
   const [snapshot, setSnapshot] = useState<SnapshotResponse | null>(null);
@@ -32,7 +77,11 @@ export default function DashboardClient() {
   const [error, setError] = useState("");
   const [toast, setToast] = useState<string | null>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
+  const [chatOpen, setChatOpen] = useState(false);
+  const [pendingChatPrompt, setPendingChatPrompt] = useState<string | null>(null);
   const [activeJob, setActiveJob] = useState<JobStatusResponse | null>(null);
+  const [backendStatus, setBackendStatus] = useState<BackendStatus>("checking");
+  const [passcodeRequired, setPasscodeRequired] = useState(true);
 
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -48,6 +97,19 @@ export default function DashboardClient() {
     return () => {
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     };
+  }, []);
+
+  const checkBackendHealth = useCallback(async () => {
+    setBackendStatus("checking");
+    const health = await pingBackendHealth(75000);
+    if (health?.status === "ok") {
+      setBackendStatus("ready");
+      if (typeof health.passcode_required === "boolean") {
+        setPasscodeRequired(health.passcode_required);
+      }
+    } else {
+      setBackendStatus("sleeping");
+    }
   }, []);
 
   const loadSnapshot = useCallback(
@@ -70,26 +132,117 @@ export default function DashboardClient() {
   );
 
   useEffect(() => {
-    loadSnapshot(false);
-    fetchPresets().then(setPresetsData);
-  }, [loadSnapshot]);
+    let active = true;
+    fetchSnapshot(false)
+      .then((data) => {
+        if (!active) return;
+        setSnapshot(data);
+        setError("");
+      })
+      .catch((err) => {
+        if (!active) return;
+        setError(err instanceof Error ? err.message : "Failed to load snapshot.");
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
 
-  const handleExport = async () => {
-    const slowHintTimer = setTimeout(() => {
-      notify("Waking export backend — this may take up to 30–60s on free tier.");
-    }, 3000);
-    try {
-      setExporting(true);
-      setError("");
-      await downloadExcelFile();
-      notify("Downloaded formatted Excel workbook.");
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Excel download failed.");
-    } finally {
-      clearTimeout(slowHintTimer);
-      setExporting(false);
+    fetchPresets().then((data) => {
+      if (active) setPresetsData(data);
+    });
+
+    pingBackendHealth(75000).then((health) => {
+      if (!active) return;
+      if (health?.status === "ok") {
+        setBackendStatus("ready");
+        if (typeof health.passcode_required === "boolean") {
+          setPasscodeRequired(health.passcode_required);
+        }
+      } else {
+        setBackendStatus("sleeping");
+      }
+    });
+
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleExport = async (format: DashboardExportFormat) => {
+    if (format === "xlsx") {
+      const slowHintTimer = setTimeout(() => {
+        notify("Waking export backend — this may take up to 30–60s on free tier.");
+      }, 3000);
+      try {
+        setExporting(true);
+        setError("");
+        await downloadExcelFile();
+        notify("Downloaded formatted Excel workbook (.xlsx).");
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Excel download failed.");
+      } finally {
+        clearTimeout(slowHintTimer);
+        setExporting(false);
+      }
+      return;
+    }
+
+    if (!snapshot) return;
+
+    if (format === "buyers_csv") {
+      let stages: Record<string, string> = {};
+      try {
+        const raw = window.localStorage.getItem("sb_buyer_crm_stages");
+        if (raw) stages = JSON.parse(raw) as Record<string, string>;
+      } catch {
+        // Ignore storage read error
+      }
+      downloadBuyersCsv(snapshot.buyers, stages);
+      notify(`Downloaded ${snapshot.buyers.length} buyers as CSV.`);
+    } else if (format === "markets_csv") {
+      downloadMarketsCsv(snapshot.markets);
+      notify(`Downloaded ${snapshot.markets.length} target markets as CSV.`);
+    } else if (format === "report_md") {
+      triggerBlobDownload(
+        buildExecutiveMarkdownReport(snapshot),
+        "shubh_bhoomi_executive_report.md",
+        "text/markdown;charset=utf-8;"
+      );
+      notify("Downloaded Executive Intelligence Brief (.md).");
+    } else if (format === "snapshot_json") {
+      downloadSnapshotJson(snapshot);
+      notify("Downloaded full trade snapshot (.json).");
+    } else if (format === "print_pdf") {
+      window.print();
     }
   };
+
+  const handleInsightsUpdated = useCallback((updatedInsights: InsightsData) => {
+    setSnapshot((prev) => (prev ? { ...prev, insights: updatedInsights } : prev));
+  }, []);
+
+  const handleVerifyBuyerWithAi = useCallback((buyer: BuyerRow) => {
+    const siteHint = buyer.website_url ? ` (${buyer.website_url})` : "";
+    setPendingChatPrompt(
+      `Verify ${buyer.company_name} in ${buyer.country}${siteHint} live: check if their website is active right now, confirm current email/phone/WhatsApp contacts, check their product fit for our export commodity, and draft a crisp outreach pitch.`
+    );
+    setChatOpen(true);
+  }, []);
+
+  const handleAskAiAboutMarket = useCallback((market: MarketRow) => {
+    setPendingChatPrompt(
+      `Analyze ${market.country} (${market.top_suppliers_text}) in detail: why is India positioned well here, what pricing/competitor risks exist, and which verified buyers in ${market.country} should Shubh Bhoomi contact first?`
+    );
+    setChatOpen(true);
+  }, []);
+
+  const handleBackendStatusChange = useCallback(
+    (status: BackendStatus, reqPasscode?: boolean) => {
+      setBackendStatus(status);
+      if (typeof reqPasscode === "boolean") setPasscodeRequired(reqPasscode);
+    },
+    []
+  );
 
   const isJobRunning =
     activeJob?.status === "queued" || activeJob?.status === "running";
@@ -102,14 +255,18 @@ export default function DashboardClient() {
         sheetUrl={snapshot?.sheet_url || ""}
         refreshing={refreshing}
         exporting={exporting}
+        hasSnapshot={Boolean(snapshot)}
+        backendStatus={backendStatus}
+        onRetryBackend={() => void checkBackendHealth()}
         onReloadSnapshot={() =>
           loadSnapshot(true, "Reloaded latest snapshot from Google Sheets.")
         }
-        onExportExcel={handleExport}
+        onExport={(fmt) => void handleExport(fmt)}
+        onOpenChat={() => setChatOpen(true)}
         onOpenUpdateDialog={() => setDialogOpen(true)}
       />
 
-      <main className="mx-auto max-w-7xl space-y-6 px-4 py-6 sm:px-6 lg:px-8">
+      <main className="mx-auto max-w-7xl space-y-5 px-3.5 py-4 sm:space-y-6 sm:px-6 sm:py-6 lg:px-8">
         {error ? (
           <div className="flex items-start justify-between gap-2.5 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-700">
             <div className="flex items-start gap-2.5">
@@ -131,25 +288,30 @@ export default function DashboardClient() {
         ) : null}
 
         {loading && !snapshot ? (
-          <div className="flex flex-col items-center justify-center rounded-2xl border border-slate-200 bg-white py-24 text-slate-500">
-            <Loader2 className="h-6 w-6 animate-spin text-[#1B365D]" />
-            <p className="mt-3 text-sm font-medium text-slate-700">
-              Loading saved Google Sheet intelligence...
-            </p>
-            <p className="mt-1 text-xs text-slate-400">
-              No live scraping or LLM calls are made on page load
-            </p>
-          </div>
+          <DashboardSkeleton />
         ) : snapshot ? (
           <>
             <KpiStrip kpis={snapshot.kpis} />
             <ChartsGrid markets={snapshot.markets} buyers={snapshot.buyers} />
             <AiInsightsPanel
               insights={snapshot.insights}
+              backendStatus={backendStatus}
+              passcodeRequired={passcodeRequired}
               onOpenUpdateDialog={() => setDialogOpen(true)}
+              onOpenChat={() => setChatOpen(true)}
+              onRetryBackend={() => void checkBackendHealth()}
+              onInsightsUpdated={handleInsightsUpdated}
+              onNotify={notify}
             />
-            <MarketCards markets={snapshot.markets} />
-            <BuyersTable buyers={snapshot.buyers} onNotify={notify} />
+            <MarketCards
+              markets={snapshot.markets}
+              onAskAiAboutMarket={handleAskAiAboutMarket}
+            />
+            <BuyersTable
+              buyers={snapshot.buyers}
+              onNotify={notify}
+              onVerifyWithAi={handleVerifyBuyerWithAi}
+            />
             <SourcesHistoryTabs sources={snapshot.sources} history={snapshot.history} />
           </>
         ) : null}
@@ -169,7 +331,7 @@ export default function DashboardClient() {
         <button
           type="button"
           onClick={() => setDialogOpen(true)}
-          className="fixed right-5 bottom-5 z-40 inline-flex items-center gap-2.5 rounded-full border border-slate-700 bg-slate-900 px-4 py-2.5 text-xs font-medium text-white shadow-xl transition hover:bg-slate-800"
+          className="fixed right-5 bottom-18 z-40 inline-flex items-center gap-2.5 rounded-full border border-slate-700 bg-slate-900 px-4 py-2.5 text-xs font-medium text-white shadow-xl transition hover:bg-slate-800"
         >
           <Loader2 className="h-3.5 w-3.5 animate-spin text-teal-400" />
           <span className="max-w-[200px] truncate">{activeJob.step}</span>
@@ -179,14 +341,48 @@ export default function DashboardClient() {
         </button>
       ) : null}
 
+      {/* Floating Bhoomi AI Mascot Launcher */}
+      {!chatOpen && !dialogOpen ? (
+        <button
+          type="button"
+          onClick={() => setChatOpen(true)}
+          aria-label="Open Bhoomi AI Copilot"
+          className="group fixed right-4 bottom-4 z-40 inline-flex items-center gap-2 rounded-full border border-teal-200/80 bg-white py-1.5 pr-3.5 pl-1.5 text-xs font-semibold text-[#1B365D] shadow-lg transition hover:-translate-y-0.5 hover:border-[#0F766E] hover:shadow-xl sm:right-5 sm:bottom-5"
+        >
+          <span className="relative flex h-9 w-9 items-center justify-center rounded-full bg-gradient-to-br from-[#1B365D] to-[#0F766E] p-1 shadow-xs">
+            <AiMascot
+              size="sm"
+              mood={
+                backendStatus === "ready"
+                  ? "online"
+                  : backendStatus === "checking"
+                    ? "thinking"
+                    : "offline"
+              }
+            />
+            <span
+              className={`absolute -top-0.5 -right-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-white ${
+                backendStatus === "ready"
+                  ? "bg-emerald-500"
+                  : backendStatus === "checking"
+                    ? "animate-pulse bg-amber-400"
+                    : "bg-slate-400"
+              }`}
+            />
+          </span>
+          <span className="hidden sm:inline">Ask Bhoomi AI</span>
+          <span className="sm:hidden">Bhoomi AI</span>
+        </button>
+      ) : null}
+
       {/* Auto-Dismissing Toast */}
       {toast ? (
         <div
           role="status"
-          className="fixed bottom-5 left-1/2 z-[60] flex -translate-x-1/2 items-center gap-2 rounded-full border border-slate-800 bg-slate-900 px-4 py-2 text-xs font-medium text-white shadow-lg"
+          className="fixed bottom-18 left-1/2 z-[60] flex max-w-[90vw] -translate-x-1/2 items-center gap-2 rounded-full border border-slate-800 bg-slate-900 px-4 py-2 text-xs font-medium text-white shadow-lg sm:bottom-5"
         >
           <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
-          <span>{toast}</span>
+          <span className="truncate">{toast}</span>
         </div>
       ) : null}
 
@@ -195,9 +391,21 @@ export default function DashboardClient() {
         presetsData={presetsData}
         onClose={() => setDialogOpen(false)}
         onJobUpdate={setActiveJob}
+        onBackendStatusChange={handleBackendStatusChange}
         onCompleted={async () => {
           await loadSnapshot(true, "Research update complete — dashboard synced.");
         }}
+      />
+
+      <AiCopilotDrawer
+        open={chatOpen}
+        onClose={() => setChatOpen(false)}
+        snapshot={snapshot}
+        backendStatus={backendStatus}
+        onRetryBackend={() => void checkBackendHealth()}
+        pendingPrompt={pendingChatPrompt}
+        onConsumePendingPrompt={() => setPendingChatPrompt(null)}
+        onNotify={notify}
       />
     </div>
   );

@@ -438,6 +438,49 @@ def apply_google_sheets_formatting(sh: gspread.Spreadsheet, tab_meta: List[Tuple
         sh.batch_update({"requests": requests_batch})
 
 
+def _write_tab_values(
+    sh: gspread.Spreadsheet,
+    tab_name: str,
+    df: pd.DataFrame,
+    widths: List[int],
+    tab_hex: str,
+    has_total: bool,
+) -> Optional[Tuple]:
+    try:
+        ws = sh.worksheet(tab_name)
+        ws.clear()
+    except gspread.WorksheetNotFound:
+        ws = sh.add_worksheet(title=tab_name, rows=120, cols=16)
+
+    if df.empty:
+        return None
+
+    cols = df.columns.tolist()
+    rows = [cols]
+    for record in df.values.tolist():
+        rows.append([_safe_sheets_value(v, col_name) for v, col_name in zip(record, cols)])
+    if has_total:
+        total_row = [""] * len(cols)
+        total_row[0] = f"TOTAL ({len(df)} Markets)"
+        total_row[1] = f"=SUM(B2:B{len(df)+1})"
+        total_row[2] = "Combined addressable imports across target markets"
+        rows.append(total_row)
+
+    ws.update(range_name="A1", values=rows, value_input_option="USER_ENTERED")
+    return (ws, df, widths, tab_hex, has_total)
+
+
+def update_insights_tab_in_sheets(df_insights: pd.DataFrame) -> str:
+    """Writes and formats only the 4_AI_Insights tab in Google Sheets without touching other tabs."""
+    gc = get_gspread_client()
+    sh = open_spreadsheet(gc)
+    meta = _write_tab_values(sh, TAB_INSIGHTS, df_insights, [190, 165, 620], "6D28D9", False)
+    if meta:
+        apply_google_sheets_formatting(sh, [meta])
+    invalidate_snapshot_cache()
+    return sh.url
+
+
 def sync_all_to_sheets(
     df_markets: pd.DataFrame,
     df_buyers: pd.DataFrame,
@@ -475,26 +518,9 @@ def sync_all_to_sheets(
 
     tab_meta = []
     for tab_name, df, widths, tab_hex, has_total in tab_configs:
-        try:
-            ws = sh.worksheet(tab_name)
-            ws.clear()
-        except gspread.WorksheetNotFound:
-            ws = sh.add_worksheet(title=tab_name, rows=120, cols=16)
-
-        if not df.empty:
-            cols = df.columns.tolist()
-            rows = [cols]
-            for record in df.values.tolist():
-                rows.append([_safe_sheets_value(v, col_name) for v, col_name in zip(record, cols)])
-            if has_total:
-                total_row = [""] * len(cols)
-                total_row[0] = f"TOTAL ({len(df)} Markets)"
-                total_row[1] = f"=SUM(B2:B{len(df)+1})"
-                total_row[2] = "Combined addressable imports across target markets"
-                rows.append(total_row)
-
-            ws.update(range_name="A1", values=rows, value_input_option="USER_ENTERED")
-            tab_meta.append((ws, df, widths, tab_hex, has_total))
+        meta = _write_tab_values(sh, tab_name, df, widths, tab_hex, has_total)
+        if meta:
+            tab_meta.append(meta)
 
     try:
         default_ws = sh.worksheet("Sheet1")

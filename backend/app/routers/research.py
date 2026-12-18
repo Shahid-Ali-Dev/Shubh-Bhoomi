@@ -1,26 +1,13 @@
 # backend/app/routers/research.py
-import secrets
 from typing import List
 
 from fastapi import APIRouter, BackgroundTasks, Header, HTTPException
 
-from app.config import ALLOW_OPEN_RUN, DEMO_RUN_PASSCODE
 from app.schemas import JobStatus, UpdateRequest
 from app.services.jobs import JobConflictError, job_manager
+from app.utils import verify_demo_passcode
 
 router = APIRouter(prefix="/api/jobs", tags=["Research Jobs"])
-
-
-def _verify_passcode(provided: str) -> None:
-    if ALLOW_OPEN_RUN:
-        return
-    if not DEMO_RUN_PASSCODE:
-        raise HTTPException(
-            status_code=503,
-            detail="DEMO_RUN_PASSCODE is not configured on the server.",
-        )
-    if not provided or not secrets.compare_digest(provided.strip(), DEMO_RUN_PASSCODE):
-        raise HTTPException(status_code=401, detail="Invalid demo passcode.")
 
 
 @router.post("/run", response_model=JobStatus, status_code=202)
@@ -29,7 +16,7 @@ def trigger_research_job(
     background_tasks: BackgroundTasks,
     x_demo_passcode: str = Header(default="", alias="X-Demo-Passcode"),
 ):
-    _verify_passcode(x_demo_passcode)
+    verify_demo_passcode(x_demo_passcode)
     try:
         job = job_manager.create_job()
     except JobConflictError as e:

@@ -121,4 +121,38 @@ export interface HealthResponse {
   sheets_configured: boolean;
   gemini_configured: boolean;
   groq_configured: boolean;
+  llm_configured?: boolean;
+  passcode_required?: boolean;
+}
+
+export type BackendStatus = "checking" | "ready" | "sleeping";
+
+export interface RefreshInsightsResponse {
+  insights: InsightsData;
+  model_used: string;
+  synced_to_sheet: boolean;
+}
+
+export interface AgentStepTrace {
+  tool: string;
+  args: Record<string, unknown>;
+  summary: string;
+  ok: boolean;
+}
+
+export interface ChatMessage {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  model_used?: string;
+  tool_steps?: AgentStepTrace[];
+  sources_used?: string[];
+  timestamp?: string;
+}
+
+export interface ChatApiResponse {
+  reply: string;
+  model_used: string;
+  tool_steps: AgentStepTrace[];
+  sources_used: string[];
 }

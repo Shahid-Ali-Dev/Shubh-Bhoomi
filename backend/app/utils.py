@@ -1,14 +1,19 @@
 # backend/app/utils.py
+import ipaddress
 import json
 import os
 import re
+import secrets
+import socket
 import time
 from typing import Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, unquote, urlparse
 
 import requests
+from fastapi import HTTPException
 
 from app.config import (
+    ALLOW_OPEN_RUN,
     BUYERS_CACHE_FILE,
     CACHE_SCHEMA_VERSION,
     CLASSIFIED_DOMAINS,
@@ -16,6 +21,7 @@ from app.config import (
     COUNTRY_META,
     DEFAULT_HS_CODE,
     DEFAULT_PERIOD,
+    DEMO_RUN_PASSCODE,
     DIRECTORY_DOMAINS,
     IGNORED_EMAIL_PARTS,
     TRADE_REGISTRY_DOMAINS,
@@ -382,3 +388,42 @@ def get_with_backoff(
         time.sleep(wait_secs)
     resp.raise_for_status()
     return resp
+
+
+def verify_demo_passcode(provided: str) -> None:
+    """Validates X-Demo-Passcode header against DEMO_RUN_PASSCODE unless ALLOW_OPEN_RUN is enabled."""
+    if ALLOW_OPEN_RUN:
+        return
+    if not DEMO_RUN_PASSCODE:
+        raise HTTPException(
+            status_code=503,
+            detail="DEMO_RUN_PASSCODE is not configured on the server.",
+        )
+    if not provided or not secrets.compare_digest(provided.strip(), DEMO_RUN_PASSCODE):
+        raise HTTPException(status_code=401, detail="Invalid demo passcode.")
+
+
+def is_safe_public_url(url: str) -> bool:
+    """Blocks loopback, private, link-local, or non-HTTP(S) targets before live agent fetches."""
+    cleaned = clean_and_validate_url(url)
+    if not cleaned:
+        return False
+    host = (urlparse(cleaned).hostname or "").strip().lower()
+    if not host or host in ("localhost", "0.0.0.0") or host.endswith((".local", ".internal")):
+        return False
+    try:
+        infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+        for info in infos:
+            ip_str = info[4][0].split("%")[0]
+            ip_obj = ipaddress.ip_address(ip_str)
+            if (
+                ip_obj.is_private
+                or ip_obj.is_loopback
+                or ip_obj.is_link_local
+                or ip_obj.is_reserved
+                or ip_obj.is_multicast
+            ):
+                return False
+    except Exception:
+        return False
+    return True

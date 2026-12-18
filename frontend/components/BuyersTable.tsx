@@ -3,20 +3,59 @@
 
 import { useMemo, useState } from "react";
 import {
+  ArrowUpDown,
   Check,
   Copy,
+  Download,
   ExternalLink,
+  FileCode2,
   Mail,
   MessageCircle,
   Phone,
   Search,
   ShieldCheck,
+  Sparkles,
 } from "lucide-react";
+import { downloadBuyersCsv, triggerBlobDownload } from "@/lib/downloads";
 import type { BuyerRow } from "@/lib/types";
 
 interface BuyersTableProps {
   buyers: BuyerRow[];
   onNotify?: (message: string) => void;
+  onVerifyWithAi?: (buyer: BuyerRow) => void;
+}
+
+type SortField = "default" | "company" | "country" | "status" | "contacts";
+type CrmStage = "New" | "Contacted" | "Quoted" | "Sample Sent";
+
+const CRM_STAGES: CrmStage[] = ["New", "Contacted", "Quoted", "Sample Sent"];
+const CRM_STORAGE_KEY = "sb_buyer_crm_stages";
+
+function loadCrmStages(): Record<string, CrmStage> {
+  if (typeof window === "undefined") return {};
+  try {
+    const raw = window.localStorage.getItem(CRM_STORAGE_KEY);
+    return raw ? (JSON.parse(raw) as Record<string, CrmStage>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function getCrmBadgeClass(stage: CrmStage): string {
+  if (stage === "Sample Sent") return "border-emerald-300 bg-emerald-50 text-emerald-800";
+  if (stage === "Quoted") return "border-violet-300 bg-violet-50 text-violet-800";
+  if (stage === "Contacted") return "border-blue-300 bg-blue-50 text-blue-800";
+  return "border-slate-200 bg-white text-slate-600";
+}
+
+function contactScore(b: BuyerRow): number {
+  return (b.email ? 2 : 0) + (b.whatsapp_url ? 2 : 0) + (b.phone ? 1 : 0) + (b.contact_page_url ? 1 : 0);
+}
+
+function statusRank(status: string): number {
+  if (status.includes("VERIFIED")) return 3;
+  if (status.includes("Bot-Protected") || status.includes("403")) return 2;
+  return 1;
 }
 
 function getStatusBadge(status: string) {
@@ -51,13 +90,34 @@ function getNoteBadgeClass(note: string) {
   return "bg-slate-100 text-slate-600 ring-slate-500/10";
 }
 
-export default function BuyersTable({ buyers, onNotify }: BuyersTableProps) {
+export default function BuyersTable({ buyers, onNotify, onVerifyWithAi }: BuyersTableProps) {
   const [query, setQuery] = useState("");
   const [countryFilter, setCountryFilter] = useState("ALL");
   const [onlyDirectContact, setOnlyDirectContact] = useState(false);
   const [onlyWhatsapp, setOnlyWhatsapp] = useState(false);
   const [onlyVerified, setOnlyVerified] = useState(false);
+  const [sortField, setSortField] = useState<SortField>("default");
+  const [sortAsc, setSortAsc] = useState(true);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [crmStages, setCrmStages] = useState<Record<string, CrmStage>>(() => loadCrmStages());
+
+  const updateCrmStage = (companyName: string, stage: CrmStage) => {
+    setCrmStages((prev) => {
+      const next = { ...prev, [companyName]: stage };
+      try {
+        window.localStorage.setItem(CRM_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // Ignore storage errors
+      }
+      return next;
+    });
+    onNotify?.(`${companyName}: marked as ${stage}`);
+  };
+
+  const outreachActiveCount = useMemo(
+    () => buyers.filter((b) => (crmStages[b.company_name] || "New") !== "New").length,
+    [buyers, crmStages]
+  );
 
   const countries = useMemo(
     () => Array.from(new Set(buyers.map((b) => b.country).filter(Boolean))),
@@ -66,7 +126,7 @@ export default function BuyersTable({ buyers, onNotify }: BuyersTableProps) {
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return buyers.filter((b) => {
+    const list = buyers.filter((b) => {
       if (countryFilter !== "ALL" && b.country !== countryFilter) return false;
       if (onlyDirectContact && !(b.email || b.phone || b.whatsapp_url)) return false;
       if (onlyWhatsapp && !b.whatsapp_url) return false;
@@ -80,7 +140,47 @@ export default function BuyersTable({ buyers, onNotify }: BuyersTableProps) {
         b.email.toLowerCase().includes(q)
       );
     });
-  }, [buyers, query, countryFilter, onlyDirectContact, onlyWhatsapp, onlyVerified]);
+
+    if (sortField === "default") return list;
+
+    return [...list].sort((a, b) => {
+      let cmp = 0;
+      if (sortField === "company") cmp = a.company_name.localeCompare(b.company_name);
+      else if (sortField === "country") cmp = a.country.localeCompare(b.country);
+      else if (sortField === "status") cmp = statusRank(b.website_status) - statusRank(a.website_status);
+      else if (sortField === "contacts") cmp = contactScore(b) - contactScore(a);
+      return sortAsc ? cmp : -cmp;
+    });
+  }, [buyers, query, countryFilter, onlyDirectContact, onlyWhatsapp, onlyVerified, sortField, sortAsc]);
+
+  const toggleSort = (field: SortField) => {
+    if (sortField === field) {
+      setSortAsc((prev) => !prev);
+    } else {
+      setSortField(field);
+      setSortAsc(field === "company" || field === "country");
+    }
+  };
+
+  const exportFilteredCsv = () => {
+    if (!filtered.length) return;
+    downloadBuyersCsv(filtered, crmStages, "shubh_bhoomi_buyers_filtered.csv");
+    onNotify?.(`Exported ${filtered.length} buyer row${filtered.length === 1 ? "" : "s"} to CSV.`);
+  };
+
+  const exportFilteredJson = () => {
+    if (!filtered.length) return;
+    const enriched = filtered.map((b) => ({
+      ...b,
+      crm_stage: crmStages[b.company_name] || "New",
+    }));
+    triggerBlobDownload(
+      JSON.stringify(enriched, null, 2),
+      "shubh_bhoomi_buyers_filtered.json",
+      "application/json;charset=utf-8;"
+    );
+    onNotify?.(`Exported ${filtered.length} buyer row${filtered.length === 1 ? "" : "s"} to JSON.`);
+  };
 
   const filteredEmails = useMemo(
     () => Array.from(new Set(filtered.map((b) => b.email).filter(Boolean))),
@@ -127,21 +227,26 @@ export default function BuyersTable({ buyers, onNotify }: BuyersTableProps) {
             <span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs font-semibold text-slate-600 tabular-nums">
               {filtered.length} / {buyers.length}
             </span>
+            {outreachActiveCount > 0 ? (
+              <span className="rounded-full bg-blue-50 px-2 py-0.5 text-[11px] font-semibold text-blue-700 ring-1 ring-inset ring-blue-600/20 tabular-nums">
+                {outreachActiveCount} in CRM
+              </span>
+            ) : null}
           </div>
           <p className="mt-0.5 text-xs text-slate-500">
-            Direct links, copy-ready outreach contacts, WhatsApp actions, and automated HQ audit tags
+            Direct links, copy-ready outreach contacts, CRM stage tracker, and automated HQ audit tags
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="relative">
+          <div className="relative min-w-[180px] flex-1 sm:flex-initial">
             <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
             <input
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Search company, sector..."
-              className="w-48 rounded-lg border border-slate-200 bg-slate-50 py-1.5 pr-3 pl-8 text-xs text-slate-800 placeholder:text-slate-400 focus:border-[#1B365D] focus:bg-white focus:outline-none sm:w-52"
+              className="w-full rounded-lg border border-slate-200 bg-slate-50 py-1.5 pr-3 pl-8 text-xs text-slate-800 placeholder:text-slate-400 focus:border-[#1B365D] focus:bg-white focus:outline-none sm:w-52"
             />
           </div>
 
@@ -163,6 +268,28 @@ export default function BuyersTable({ buyers, onNotify }: BuyersTableProps) {
               <Copy className="h-3.5 w-3.5 text-slate-500" />
             )}
             Copy Emails ({filteredEmails.length})
+          </button>
+
+          <button
+            type="button"
+            disabled={!filtered.length}
+            onClick={exportFilteredCsv}
+            title="Instant client-side CSV download of filtered leads"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50 disabled:opacity-45"
+          >
+            <Download className="h-3.5 w-3.5 text-slate-500" />
+            CSV
+          </button>
+
+          <button
+            type="button"
+            disabled={!filtered.length}
+            onClick={exportFilteredJson}
+            title="Instant client-side JSON download of filtered leads"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50 disabled:opacity-45"
+          >
+            <FileCode2 className="h-3.5 w-3.5 text-slate-500" />
+            JSON
           </button>
         </div>
       </div>
@@ -235,16 +362,193 @@ export default function BuyersTable({ buyers, onNotify }: BuyersTableProps) {
         </div>
       </div>
 
-      <div className="overflow-x-auto">
+      {/* Mobile Card List (< md) */}
+      <div className="divide-y divide-slate-100 md:hidden">
+        {filtered.map((b, idx) => {
+          const tags = b.buyer_fit_notes
+            ? b.buyer_fit_notes.split("|").map((t) => t.trim()).filter(Boolean)
+            : [];
+          const stage = crmStages[b.company_name] || "New";
+          return (
+            <div key={`m-${b.company_name}-${idx}`} className="space-y-3 p-4">
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="text-sm font-bold text-slate-900">{b.company_name}</p>
+                  <p className="mt-0.5 text-[11px] text-slate-500">
+                    {b.country} · {b.industry_sector}
+                  </p>
+                </div>
+                <select
+                  aria-label={`CRM stage for ${b.company_name}`}
+                  value={stage}
+                  onChange={(e) => updateCrmStage(b.company_name, e.target.value as CrmStage)}
+                  className={`shrink-0 rounded-md border px-2 py-1 text-[11px] font-semibold focus:outline-none ${getCrmBadgeClass(stage)}`}
+                >
+                  {CRM_STAGES.map((st) => (
+                    <option key={st} value={st}>
+                      {st}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                {b.website_url ? (
+                  <a
+                    href={b.website_url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 font-medium text-[#1D4ED8] hover:underline"
+                  >
+                    {b.website_label || "Website"}
+                    <ExternalLink className="h-3 w-3" />
+                  </a>
+                ) : null}
+                <span
+                  className={`inline-flex rounded-full px-2 py-0.5 text-[10.5px] font-semibold ring-1 ring-inset ${getStatusBadge(
+                    b.website_status
+                  )}`}
+                >
+                  {b.website_status || "Pending"}
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                {b.email ? (
+                  <a
+                    href={b.email_href || `mailto:${b.email}`}
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] font-medium text-[#1D4ED8]"
+                  >
+                    <Mail className="h-3 w-3" />
+                    <span className="max-w-[180px] truncate">{b.email}</span>
+                  </a>
+                ) : null}
+                {b.phone ? (
+                  <a
+                    href={`tel:${b.phone.split("\n")[0].replace(/[^\d+]/g, "")}`}
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] font-medium text-slate-700 tabular-nums"
+                  >
+                    <Phone className="h-3 w-3" />
+                    {b.phone.split("\n")[0]}
+                  </a>
+                ) : null}
+                {b.whatsapp_url ? (
+                  <a
+                    href={b.whatsapp_url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 rounded-lg bg-emerald-50 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-700 ring-1 ring-inset ring-emerald-600/20"
+                  >
+                    <MessageCircle className="h-3 w-3" />
+                    WhatsApp
+                  </a>
+                ) : null}
+              </div>
+
+              {tags.length ? (
+                <div className="flex flex-wrap gap-1">
+                  {tags.map((tag, ti) => (
+                    <span
+                      key={ti}
+                      className={`rounded-md px-1.5 py-0.5 text-[10.5px] font-medium ring-1 ring-inset ${getNoteBadgeClass(tag)}`}
+                    >
+                      {tag}
+                    </span>
+                  ))}
+                </div>
+              ) : null}
+
+              <div className="flex items-center justify-between gap-2 pt-1">
+                {b.verification_source_url ? (
+                  <a
+                    href={b.verification_source_url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex max-w-[180px] items-center gap-1 truncate text-[11px] text-[#1D4ED8] hover:underline"
+                  >
+                    <span className="truncate">{b.verification_source_label || "Source"}</span>
+                    <ExternalLink className="h-3 w-3 shrink-0" />
+                  </a>
+                ) : (
+                  <span />
+                )}
+                {onVerifyWithAi ? (
+                  <button
+                    type="button"
+                    onClick={() => onVerifyWithAi(b)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-teal-200 bg-teal-50 px-2.5 py-1.5 text-[11px] font-semibold text-[#0F766E]"
+                  >
+                    <Sparkles className="h-3 w-3" />
+                    Verify / Ask AI
+                  </button>
+                ) : null}
+              </div>
+            </div>
+          );
+        })}
+        {!filtered.length ? (
+          <div className="px-5 py-8 text-center text-xs text-slate-400">
+            <p>No buyers match the current filters.</p>
+            {hasActiveFilters ? (
+              <button
+                type="button"
+                onClick={resetFilters}
+                className="mt-2 font-medium text-[#1D4ED8] hover:underline"
+              >
+                Clear all filters
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+
+      {/* Desktop Table (>= md) */}
+      <div className="hidden overflow-x-auto md:block">
         <table className="w-full min-w-[980px] border-collapse text-left text-xs">
           <thead>
             <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-              <th className="px-4 py-3 sm:px-5">Company &amp; Sector</th>
-              <th className="px-3 py-3">Country</th>
-              <th className="px-3 py-3">Website / Status</th>
-              <th className="px-3 py-3">Direct Contact</th>
+              <th className="px-4 py-3 sm:px-5">
+                <button
+                  type="button"
+                  onClick={() => toggleSort("company")}
+                  className="inline-flex items-center gap-1 uppercase hover:text-slate-800"
+                >
+                  Company &amp; Sector
+                  <ArrowUpDown className={`h-3 w-3 ${sortField === "company" ? "text-[#1B365D]" : "text-slate-400"}`} />
+                </button>
+              </th>
+              <th className="px-3 py-3">
+                <button
+                  type="button"
+                  onClick={() => toggleSort("country")}
+                  className="inline-flex items-center gap-1 uppercase hover:text-slate-800"
+                >
+                  Country
+                  <ArrowUpDown className={`h-3 w-3 ${sortField === "country" ? "text-[#1B365D]" : "text-slate-400"}`} />
+                </button>
+              </th>
+              <th className="px-3 py-3">
+                <button
+                  type="button"
+                  onClick={() => toggleSort("status")}
+                  className="inline-flex items-center gap-1 uppercase hover:text-slate-800"
+                >
+                  Website / Status
+                  <ArrowUpDown className={`h-3 w-3 ${sortField === "status" ? "text-[#1B365D]" : "text-slate-400"}`} />
+                </button>
+              </th>
+              <th className="px-3 py-3">
+                <button
+                  type="button"
+                  onClick={() => toggleSort("contacts")}
+                  className="inline-flex items-center gap-1 uppercase hover:text-slate-800"
+                >
+                  Direct Contact
+                  <ArrowUpDown className={`h-3 w-3 ${sortField === "contacts" ? "text-[#1B365D]" : "text-slate-400"}`} />
+                </button>
+              </th>
               <th className="px-3 py-3">Fit Audit &amp; Notes</th>
-              <th className="px-4 py-3 sm:px-5">Source</th>
+              <th className="px-4 py-3 sm:px-5">Source &amp; AI</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
@@ -254,6 +558,7 @@ export default function BuyersTable({ buyers, onNotify }: BuyersTableProps) {
                 : [];
               const emailKey = `em-${b.company_name}-${idx}`;
               const phoneKey = `ph-${b.company_name}-${idx}`;
+              const stage = crmStages[b.company_name] || "New";
               return (
                 <tr key={`${b.company_name}-${idx}`} className="align-top transition hover:bg-slate-50/70">
                   <td className="px-4 py-3.5 sm:px-5">
@@ -261,6 +566,20 @@ export default function BuyersTable({ buyers, onNotify }: BuyersTableProps) {
                     <p className="mt-0.5 max-w-[230px] text-[11px] text-slate-500">
                       {b.industry_sector}
                     </p>
+                    <div className="mt-2">
+                      <select
+                        aria-label={`CRM stage for ${b.company_name}`}
+                        value={stage}
+                        onChange={(e) => updateCrmStage(b.company_name, e.target.value as CrmStage)}
+                        className={`rounded-md border px-1.5 py-0.5 text-[10.5px] font-semibold focus:outline-none ${getCrmBadgeClass(stage)}`}
+                      >
+                        {CRM_STAGES.map((st) => (
+                          <option key={st} value={st}>
+                            Stage: {st}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
                   </td>
                   <td className="px-3 py-3.5 font-medium text-slate-700 whitespace-nowrap">
                     {b.country}
@@ -379,23 +698,35 @@ export default function BuyersTable({ buyers, onNotify }: BuyersTableProps) {
                     </div>
                   </td>
                   <td className="px-4 py-3.5 sm:px-5">
-                    {b.verification_source_url ? (
-                      <a
-                        href={b.verification_source_url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex max-w-[180px] items-center gap-1 truncate text-[#1D4ED8] hover:underline"
-                        title={b.verification_source_url}
-                      >
-                        <span className="truncate">{b.verification_source_label || "Source"}</span>
-                        <ExternalLink className="h-3 w-3 shrink-0" />
-                      </a>
-                    ) : (
-                      <span className="text-slate-400">—</span>
-                    )}
-                    {b.verified_at ? (
-                      <p className="mt-1 text-[10px] text-slate-400">{b.verified_at}</p>
-                    ) : null}
+                    <div className="flex flex-col items-start gap-1.5">
+                      {b.verification_source_url ? (
+                        <a
+                          href={b.verification_source_url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex max-w-[180px] items-center gap-1 truncate text-[#1D4ED8] hover:underline"
+                          title={b.verification_source_url}
+                        >
+                          <span className="truncate">{b.verification_source_label || "Source"}</span>
+                          <ExternalLink className="h-3 w-3 shrink-0" />
+                        </a>
+                      ) : (
+                        <span className="text-slate-400">—</span>
+                      )}
+                      {b.verified_at ? (
+                        <p className="text-[10px] text-slate-400">{b.verified_at}</p>
+                      ) : null}
+                      {onVerifyWithAi ? (
+                        <button
+                          type="button"
+                          onClick={() => onVerifyWithAi(b)}
+                          className="inline-flex items-center gap-1 rounded-md border border-teal-200 bg-teal-50/70 px-2 py-0.5 text-[10.5px] font-semibold text-[#0F766E] transition hover:bg-teal-100"
+                        >
+                          <Sparkles className="h-2.5 w-2.5" />
+                          Verify / Ask AI
+                        </button>
+                      ) : null}
+                    </div>
                   </td>
                 </tr>
               );

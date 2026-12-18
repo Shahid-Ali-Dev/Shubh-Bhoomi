@@ -147,7 +147,7 @@ export default function ChartsGrid({ markets, buyers }: ChartsGridProps) {
           </h2>
           <p className="text-xs text-slate-500">USD Millions · UN Comtrade</p>
         </div>
-        <div className="h-[255px] w-full min-w-0">
+        <div className="h-[220px] w-full min-w-0 sm:h-[255px]">
           {importChartData.length ? (
             <ResponsiveContainer width="100%" height="100%" minWidth={0}>
               <BarChart data={importChartData} margin={{ top: 10, right: 8, left: -10, bottom: 4 }}>
@@ -197,7 +197,7 @@ export default function ChartsGrid({ markets, buyers }: ChartsGridProps) {
           </h2>
           <p className="text-xs text-slate-500">% share of total market imports</p>
         </div>
-        <div className="h-[255px] w-full min-w-0">
+        <div className="h-[220px] w-full min-w-0 sm:h-[255px]">
           {shareChartData.length && topSupplierNames.length ? (
             <ResponsiveContainer width="100%" height="100%" minWidth={0}>
               <BarChart
@@ -217,9 +217,9 @@ export default function ChartsGrid({ markets, buyers }: ChartsGridProps) {
                 <YAxis
                   type="category"
                   dataKey="country"
-                  width={98}
+                  width={84}
                   tick={{ fontSize: 11, fill: "#334155" }}
-                  tickFormatter={(v) => shortenLabel(String(v), 15)}
+                  tickFormatter={(v) => shortenLabel(String(v), 12)}
                   axisLine={false}
                   tickLine={false}
                 />
@@ -263,7 +263,7 @@ export default function ChartsGrid({ markets, buyers }: ChartsGridProps) {
             Count across {buyers.length} saved buyer lead{buyers.length === 1 ? "" : "s"}
           </p>
         </div>
-        <div className="h-[255px] w-full min-w-0">
+        <div className="h-[220px] w-full min-w-0 sm:h-[255px]">
           {buyers.length ? (
             <ResponsiveContainer width="100%" height="100%" minWidth={0}>
               <BarChart data={readinessData} margin={{ top: 10, right: 8, left: -18, bottom: 4 }}>
