@@ -1,7 +1,7 @@
 // frontend/app/layout.tsx
 import type { Metadata } from "next";
 import { Inter } from "next/font/google";
-import V2NavBar from "@/components/V2NavBar";
+import AppShell from "@/components/shell/AppShell";
 import "./globals.css";
 
 const inter = Inter({
@@ -25,8 +25,7 @@ export default function RootLayout({
   return (
     <html lang="en" className={inter.variable}>
       <body className="min-h-screen bg-slate-50 font-sans text-slate-900">
-        <V2NavBar />
-        {children}
+        <AppShell>{children}</AppShell>
       </body>
     </html>
   );

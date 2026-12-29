@@ -32,14 +32,25 @@ class SenderProfile(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     company_name: Mapped[str] = mapped_column(String(200), default="Shubh Bhoomi Exports")
     sender_name: Mapped[str] = mapped_column(String(160), default="Export Sales Team")
+    sender_title: Mapped[str] = mapped_column(String(120), default="Export Manager")
     sender_email: Mapped[str] = mapped_column(String(260), default="exports@example.com")
     reply_to_email: Mapped[str] = mapped_column(String(260), default="")
+    phone_whatsapp: Mapped[str] = mapped_column(String(80), default="")
+    website_url: Mapped[str] = mapped_column(String(260), default="")
+    linkedin_url: Mapped[str] = mapped_column(String(260), default="")
+    company_oneliner: Mapped[str] = mapped_column(
+        String(300), default="Direct Indian exporter of industrial chemicals & gum powders"
+    )
     physical_address: Mapped[str] = mapped_column(
         String(360), default="New Delhi, India (Update physical address in Sender Profile)"
     )
     ports_of_loading: Mapped[str] = mapped_column(String(160), default="Mundra / Pipavav, India")
     certifications: Mapped[str] = mapped_column(String(200), default="COA, SDS/MSDS, SGS inspection")
     packaging_specs: Mapped[str] = mapped_column(String(200), default="25 kg / 50 kg PP bags, 20-ft FCL")
+    moq: Mapped[str] = mapped_column(String(120), default="1 × 20-ft FCL (24–25 MT)")
+    sample_policy: Mapped[str] = mapped_column(String(200), default="Batch COA & lab sample available before order")
+    lead_time: Mapped[str] = mapped_column(String(120), default="7–10 days from PO/LC to vessel loading")
+    payment_terms: Mapped[str] = mapped_column(String(160), default="T/T or irrevocable LC at sight")
     signature: Mapped[str] = mapped_column(
         Text,
         default="Best regards,\nExport Sales Team\nShubh Bhoomi | New Delhi, India",

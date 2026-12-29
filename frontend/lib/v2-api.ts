@@ -1,7 +1,33 @@
 // frontend/lib/v2-api.ts
 import { BACKEND_BASE_URL } from "./api";
 
-async function reqJson<T>(path: string, init?: RequestInit): Promise<T> {
+// Lightweight in-memory GET cache so tab & route switches render immediately
+const _getCache = new Map<string, { ts: number; data: unknown }>();
+const DEFAULT_CACHE_TTL_MS = 20_000;
+
+export function invalidateV2Cache(prefix = ""): void {
+  if (!prefix) {
+    _getCache.clear();
+    return;
+  }
+  for (const k of Array.from(_getCache.keys())) {
+    if (k.startsWith(prefix)) _getCache.delete(k);
+  }
+}
+
+export function peekV2Cache<T>(path: string): T | null {
+  const hit = _getCache.get(path);
+  return hit ? (hit.data as T) : null;
+}
+
+async function reqJson<T>(path: string, init?: RequestInit, ttlMs = 0): Promise<T> {
+  const isGet = !init?.method || init.method.toUpperCase() === "GET";
+  if (isGet && ttlMs > 0) {
+    const hit = _getCache.get(path);
+    if (hit && Date.now() - hit.ts < ttlMs) {
+      return hit.data as T;
+    }
+  }
   const resp = await fetch(`${BACKEND_BASE_URL}${path}`, {
     cache: "no-store",
     ...init,
@@ -16,7 +42,33 @@ async function reqJson<T>(path: string, init?: RequestInit): Promise<T> {
     }
     throw new Error(msg);
   }
-  return (await resp.json()) as T;
+  const json = (await resp.json()) as T;
+  if (isGet && ttlMs > 0) {
+    _getCache.set(path, { ts: Date.now(), data: json });
+  } else if (!isGet) {
+    // Mutations safely invalidate related caches
+    if (path.includes("/buyers")) invalidateV2Cache("/api/buyers");
+    if (path.includes("/ml/")) invalidateV2Cache("/api/ml");
+    if (path.includes("/markets/")) invalidateV2Cache("/api/markets");
+    if (path.includes("/outreach")) invalidateV2Cache("/api/outreach");
+  }
+  return json;
+}
+
+export { DEFAULT_CACHE_TTL_MS };
+
+export interface BuyerEnrichment {
+  enriched_at: string;
+  site_title: string;
+  site_description: string;
+  product_page_snippet: string;
+  product_form_cue: string;
+  contact_name_hint: string;
+  contact_role: string;
+  icebreaker: string;
+  bullets: string[];
+  fetched_live: boolean;
+  fetched_urls: string[];
 }
 
 export interface DbBuyerItem {
@@ -41,10 +93,30 @@ export interface DbBuyerItem {
   ml_tier: string | null;
   entity_verified: boolean;
   gleif_lei: string;
+  potential_duplicate_of_id?: number | null;
   human_label: string | null;
   outreach_status: string;
+  verification_source_label?: string;
   verification_source_url: string;
   verified_at: string;
+  first_seen_at?: string;
+  // v2.5 computed flags
+  contact_name_hint?: string;
+  contact_role?: string;
+  email_domain_mismatch?: boolean;
+  email_typo_suggestion?: string;
+  foreign_phone_flag?: boolean;
+  possible_duplicate?: boolean;
+  small_pack_flag?: boolean;
+  bonus_overlap?: boolean;
+  is_noise_suspect?: boolean;
+  noise_reason?: string;
+  product_form_cue?: string;
+  personalization_ready?: boolean;
+  contact_coverage_score?: number;
+  has_enrichment?: boolean;
+  enrichment?: BuyerEnrichment | null;
+  uncertainty_score?: number;
   ml_explanation?: {
     model: string;
     probability: number;
@@ -89,6 +161,16 @@ export interface BuyerStats {
   entity_verified: number;
   by_country: { country: string; count: number }[];
   by_human_label: Record<string, number>;
+  health?: {
+    outreach_ready: number;
+    named_contacts: number;
+    foreign_phone: number;
+    duplicates: number;
+    noise_suspect: number;
+    email_typos: number;
+    whatsapp_only: number;
+    missing_email: number;
+  };
 }
 
 export function fetchDbBuyers(params: Record<string, string | number | boolean | undefined>) {
@@ -100,11 +182,18 @@ export function fetchDbBuyers(params: Record<string, string | number | boolean |
 }
 
 export function fetchBuyerStats(hsCode = "") {
-  return reqJson<BuyerStats>(`/api/buyers/stats${hsCode ? `?hs_code=${encodeURIComponent(hsCode)}` : ""}`);
+  return reqJson<BuyerStats>(`/api/buyers/stats${hsCode ? `?hs_code=${encodeURIComponent(hsCode)}` : ""}`, undefined, DEFAULT_CACHE_TTL_MS);
 }
 
 export function fetchBuyerDetail(buyerId: number) {
   return reqJson<DbBuyerItem>(`/api/buyers/${buyerId}`);
+}
+
+export function fetchDuplicateGroups() {
+  return reqJson<{
+    groups: { key: string; reason: string; count: number; countries: string[]; items: DbBuyerItem[] }[];
+    total_groups: number;
+  }>("/api/buyers/duplicates");
 }
 
 export function postBuyerLabel(
@@ -119,6 +208,56 @@ export function postBuyerLabel(
     body: JSON.stringify({ label, note }),
   });
 }
+
+export function postBulkBuyerLabel(
+  buyerIds: number[],
+  label: "qualified" | "disqualified" | "duplicate" | null,
+  passcode: string
+) {
+  return reqJson<{ updated: number; label: string | null }>("/api/buyers/bulk-label", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Demo-Passcode": passcode },
+    body: JSON.stringify({ buyer_ids: buyerIds, label }),
+  });
+}
+
+export function patchBuyerApi(
+  buyerId: number,
+  payload: Partial<{
+    company_name: string;
+    industry_sector: string;
+    primary_email: string;
+    primary_phone: string;
+    primary_whatsapp: string;
+    buyer_fit_notes: string;
+  }>,
+  passcode: string
+) {
+  return reqJson<DbBuyerItem>(`/api/buyers/${buyerId}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json", "X-Demo-Passcode": passcode },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function enrichBuyerApi(buyerId: number, passcode: string, fetchLive = true) {
+  return reqJson<{ buyer_id: number; enrichment: BuyerEnrichment }>(
+    `/api/buyers/${buyerId}/enrich?fetch_live=${fetchLive ? "true" : "false"}`,
+    {
+      method: "POST",
+      headers: { "X-Demo-Passcode": passcode },
+    }
+  );
+}
+
+// Navigation summary badges
+export interface NavSummaryCounts {
+  pending_drafts: number;
+  replied_threads: number;
+  active_campaigns: number;
+  unlabeled_buyers: number;
+}
+export const fetchNavSummary = () => reqJson<NavSummaryCounts>("/api/outreach/summary", undefined, 15_000);
 
 // Markets & Forecasts
 export interface MarketTimeseriesResponse {
@@ -167,17 +306,30 @@ export interface MarketForecastResponse {
   }[];
 }
 
-export const fetchMarketTimeseries = (hsCode = "281511") =>
-  reqJson<MarketTimeseriesResponse>(`/api/markets/timeseries?hs_code=${encodeURIComponent(hsCode)}`);
+export interface MarketBriefResponse {
+  headline: string;
+  summary: string;
+  entry_order: string[];
+  watchouts: string[];
+  model_used: string;
+}
 
-export const fetchMarketForecast = (hsCode = "281511") =>
-  reqJson<MarketForecastResponse>(`/api/markets/forecast?hs_code=${encodeURIComponent(hsCode)}`);
+export const fetchMarketTimeseries = (hsCode = "281511") =>
+  reqJson<MarketTimeseriesResponse>(`/api/markets/timeseries?hs_code=${encodeURIComponent(hsCode)}`, undefined, DEFAULT_CACHE_TTL_MS);
+
+export const fetchMarketForecast = (hsCode = "281511", horizon = 2) =>
+  reqJson<MarketForecastResponse>(`/api/markets/forecast?hs_code=${encodeURIComponent(hsCode)}&horizon=${horizon}`, undefined, DEFAULT_CACHE_TTL_MS);
 
 export const triggerMarketBackfill = (passcode: string, hsCode = "281511") =>
   reqJson<Record<string, unknown>>("/api/markets/backfill", {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-Demo-Passcode": passcode },
     body: JSON.stringify({ hs_code: hsCode, top_n_countries: 5 }),
+  });
+
+export const fetchMarketBrief = (hsCode = "281511") =>
+  reqJson<MarketBriefResponse>(`/api/ai/market-brief?hs_code=${encodeURIComponent(hsCode)}`, {
+    method: "POST",
   });
 
 // ML Studio
@@ -201,6 +353,21 @@ export interface MlStatusResponse {
   } | null;
 }
 
+export interface MlDistributionResponse {
+  total_buyers: number;
+  histogram: { range: string; count: number }[];
+  tiers: Record<string, number>;
+  active_learning_queue: DbBuyerItem[];
+}
+
+export interface SimulateLeadResult {
+  probability: number;
+  percent: number;
+  tier: string;
+  note: string;
+  factors: { label: string; impact: number; active: boolean }[];
+}
+
 export interface ClustersResponse {
   status: string;
   message?: string;
@@ -217,46 +384,95 @@ export interface ClustersResponse {
   }[];
 }
 
-export const fetchMlStatus = () => reqJson<MlStatusResponse>("/api/ml/status");
+export const fetchMlStatus = () => reqJson<MlStatusResponse>("/api/ml/status", undefined, DEFAULT_CACHE_TTL_MS);
+export const fetchMlDistribution = (hsCode = "") =>
+  reqJson<MlDistributionResponse>(`/api/ml/distribution${hsCode ? `?hs_code=${encodeURIComponent(hsCode)}` : ""}`, undefined, DEFAULT_CACHE_TTL_MS);
 export const fetchMlClusters = (hsCode = "") =>
-  reqJson<ClustersResponse>(`/api/ml/clusters${hsCode ? `?hs_code=${encodeURIComponent(hsCode)}` : ""}`);
+  reqJson<ClustersResponse>(`/api/ml/clusters${hsCode ? `?hs_code=${encodeURIComponent(hsCode)}` : ""}`, undefined, DEFAULT_CACHE_TTL_MS);
 export const triggerMlTrain = (passcode: string) =>
   reqJson<Record<string, unknown>>("/api/ml/train", {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-Demo-Passcode": passcode },
     body: JSON.stringify({ score_after_train: true }),
   });
+export const simulateLeadScore = (payload: Record<string, boolean>) =>
+  reqJson<SimulateLeadResult>("/api/ml/simulate", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
 
 // Outreach & Inbox
+export interface DraftQualityScore {
+  score: number;
+  spam_risk: "low" | "medium" | "high";
+  word_count: number;
+  personalization_hits: string[];
+  warnings: string[];
+}
+
 export interface OutreachCampaign {
   id: number;
   name: string;
   hs_code: string;
   product_name: string;
+  tone?: string;
+  language?: string;
   max_touches: number;
   min_business_days: number;
   max_business_days: number;
   daily_send_cap: number;
+  per_domain_daily_cap?: number;
   dry_run: boolean;
   status: string;
+  created_at?: string | null;
   analytics: {
     total_sequences: number;
     emails_sent: number;
+    opened_messages?: number;
     replied_sequences: number;
     completed_no_reply: number;
     bounced_sequences: number;
     unsubscribed_sequences: number;
     reply_rate_pct: number;
+    bounce_rate_pct?: number;
     by_status: Record<string, number>;
   };
+}
+
+export interface OutreachMessage {
+  id: number;
+  direction: "outbound" | "inbound";
+  touch_number: number;
+  subject: string;
+  body_text: string;
+  provider: string;
+  status: string;
+  model_used: string;
+  lint_warnings: string[];
+  sent_at: string | null;
+  opened_at?: string | null;
+  replied_at: string | null;
+  error_message?: string;
+  quality?: DraftQualityScore;
 }
 
 export interface OutreachSequence {
   id: number;
   campaign_id: number;
+  campaign_name?: string;
   buyer_id: number;
   company_name: string;
   country: string;
+  industry_sector?: string;
+  website_url?: string;
+  phone?: string;
+  whatsapp?: string;
+  ml_tier?: string | null;
+  ml_fit_prob?: number | null;
+  has_enrichment?: boolean;
+  has_inbound?: boolean;
+  has_warnings?: boolean;
   recipient_email: string;
   status: string;
   current_touch: number;
@@ -264,20 +480,9 @@ export interface OutreachSequence {
   next_send_at: string | null;
   last_sent_at: string | null;
   replied_at: string | null;
+  updated_at?: string | null;
   stop_reason: string;
-  messages?: {
-    id: number;
-    direction: "outbound" | "inbound";
-    touch_number: number;
-    subject: string;
-    body_text: string;
-    provider: string;
-    status: string;
-    model_used: string;
-    lint_warnings: string[];
-    sent_at: string | null;
-    replied_at: string | null;
-  }[];
+  messages?: OutreachMessage[];
   events?: {
     id: number;
     event_type: string;
@@ -287,20 +492,64 @@ export interface OutreachSequence {
   }[];
 }
 
-export const fetchCampaigns = () => reqJson<{ items: OutreachCampaign[] }>("/api/outreach/campaigns");
+export interface InboxResponse {
+  items: OutreachSequence[];
+  total: number;
+  status_counts: Record<string, number>;
+  facets: {
+    countries: string[];
+    campaigns: { id: number; name: string }[];
+  };
+}
+
+export interface GlobalEventItem {
+  id: number;
+  sequence_id: number;
+  campaign_id: number;
+  campaign_name: string;
+  buyer_id: number;
+  company_name: string;
+  country: string;
+  email: string;
+  event_type: string;
+  touch_number: number;
+  detail: string;
+  created_at: string | null;
+}
+
+export interface ReplyTriageResult {
+  intent: string;
+  confidence: number;
+  summary: string;
+  recommended_crm_stage: string;
+  suggested_subject: string;
+  suggested_reply: string;
+  model_used: string;
+}
+
+export const fetchCampaigns = () => reqJson<{ items: OutreachCampaign[] }>("/api/outreach/campaigns", undefined, 15_000);
 export const createCampaign = (payload: Record<string, unknown>, passcode: string) =>
   reqJson<{ id: number; name: string }>("/api/outreach/campaigns", {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-Demo-Passcode": passcode },
     body: JSON.stringify(payload),
   });
-export const enrollCampaign = (campaignId: number, passcode: string, useLlm = true) =>
+export const enrollCampaign = (
+  campaignId: number,
+  passcode: string,
+  useLlm = true,
+  buyerIds?: number[]
+) =>
   reqJson<{ enrolled: number; skipped: { buyer_id: number; reason: string }[] }>(
     `/api/outreach/campaigns/${campaignId}/enroll`,
     {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-Demo-Passcode": passcode },
-      body: JSON.stringify({ auto_select_limit: 25, use_llm: useLlm }),
+      body: JSON.stringify({
+        buyer_ids: buyerIds && buyerIds.length ? buyerIds : undefined,
+        auto_select_limit: 25,
+        use_llm: useLlm,
+      }),
     }
   );
 export const approveCampaign = (campaignId: number, passcode: string) =>
@@ -312,30 +561,96 @@ export const approveCampaign = (campaignId: number, passcode: string) =>
 export const triggerSchedulerTick = (passcode: string) =>
   reqJson<{ sent: number; stopped: number; deferred: number; failed: number }>("/api/outreach/tick", {
     method: "POST",
+    headers: { "Content-Type": "application/json", "X-Demo-Passcode": passcode },
+  });
+
+export const fetchInboxThreads = (params: Record<string, string | number | boolean | undefined> | string = "") => {
+  if (typeof params === "string") {
+    return reqJson<InboxResponse>(
+      `/api/outreach/inbox${params ? `?filter_status=${encodeURIComponent(params)}` : ""}`
+    );
+  }
+  const qs = new URLSearchParams();
+  Object.entries(params).forEach(([k, v]) => {
+    if (v !== undefined && v !== "" && v !== null) qs.set(k, String(v));
+  });
+  return reqJson<InboxResponse>(`/api/outreach/inbox?${qs.toString()}`);
+};
+
+export const fetchGlobalEvents = (params: Record<string, string | number | undefined> = {}) => {
+  const qs = new URLSearchParams();
+  Object.entries(params).forEach(([k, v]) => {
+    if (v !== undefined && v !== "" && v !== null) qs.set(k, String(v));
+  });
+  return reqJson<{ items: GlobalEventItem[]; event_types: string[] }>(`/api/outreach/events?${qs.toString()}`);
+};
+
+export const pauseSequenceApi = (sequenceId: number, passcode: string) =>
+  reqJson<{ sequence_id: number; status: string }>(`/api/outreach/sequences/${sequenceId}/pause`, {
+    method: "POST",
     headers: { "X-Demo-Passcode": passcode },
   });
-export const fetchInboxThreads = (filterStatus = "") =>
-  reqJson<{ items: OutreachSequence[] }>(
-    `/api/outreach/inbox${filterStatus ? `?filter_status=${encodeURIComponent(filterStatus)}` : ""}`
-  );
+export const resumeSequenceApi = (sequenceId: number, passcode: string) =>
+  reqJson<{ sequence_id: number; status: string }>(`/api/outreach/sequences/${sequenceId}/resume`, {
+    method: "POST",
+    headers: { "X-Demo-Passcode": passcode },
+  });
+export const classifyReplyApi = (sequenceId: number, passcode: string) =>
+  reqJson<ReplyTriageResult>(`/api/outreach/sequences/${sequenceId}/classify-reply`, {
+    method: "POST",
+    headers: { "X-Demo-Passcode": passcode },
+  });
+
 export const simulateDemoReply = (sequenceId: number, bodyText: string, passcode: string) =>
   reqJson<{ status: string; opt_out_detected: boolean }>("/api/outreach/demo/simulate-reply", {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-Demo-Passcode": passcode },
     body: JSON.stringify({ sequence_id: sequenceId, body_text: bodyText }),
   });
+
 export const fetchSuppression = () =>
-  reqJson<{ items: { id: number; value: string; reason: string; created_at: string | null }[] }>("/api/outreach/suppression");
+  reqJson<{
+    items: { id: number; entry_type?: string; value: string; reason: string; source_detail?: string; created_at: string | null }[];
+  }>("/api/outreach/suppression", undefined, DEFAULT_CACHE_TTL_MS);
+export const createSuppressionApi = (
+  payload: { entry_type: "email" | "domain"; value: string; reason: string; source_detail?: string },
+  passcode: string
+) =>
+  reqJson<{ id: number; value: string; reason: string }>("/api/outreach/suppression", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Demo-Passcode": passcode },
+    body: JSON.stringify(payload),
+  });
+export const bulkSuppressionApi = (entries: string[], reason: string, passcode: string) =>
+  reqJson<{ added: number }>("/api/outreach/suppression/bulk", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Demo-Passcode": passcode },
+    body: JSON.stringify({ entries, reason }),
+  });
+export const deleteSuppressionApi = (entryId: number, passcode: string) =>
+  reqJson<{ deleted: number }>(`/api/outreach/suppression/${entryId}`, {
+    method: "DELETE",
+    headers: { "X-Demo-Passcode": passcode },
+  });
 
 export interface SenderProfileData {
   company_name: string;
   sender_name: string;
+  sender_title?: string;
   sender_email: string;
   reply_to_email: string;
+  phone_whatsapp?: string;
+  website_url?: string;
+  linkedin_url?: string;
+  company_oneliner?: string;
   physical_address: string;
   ports_of_loading: string;
   certifications: string;
   packaging_specs: string;
+  moq?: string;
+  sample_policy?: string;
+  lead_time?: string;
+  payment_terms?: string;
   signature: string;
   default_daily_cap: number;
   email_dry_run_env?: boolean;
@@ -378,7 +693,7 @@ export const updateDraftMessageApi = (
   bodyText: string,
   passcode: string
 ) =>
-  reqJson<{ message_id: number; subject: string; lint_warnings: string[] }>(
+  reqJson<{ message_id: number; subject: string; lint_warnings: string[]; quality?: DraftQualityScore }>(
     `/api/outreach/messages/${messageId}`,
     {
       method: "PUT",
@@ -387,13 +702,43 @@ export const updateDraftMessageApi = (
     }
   );
 
+export const regenerateDraftMessageApi = (
+  messageId: number,
+  payload: { mode: string; angle?: string; target_language?: string; apply?: boolean },
+  passcode: string
+) =>
+  reqJson<{
+    subject?: string;
+    body_text?: string;
+    subjects?: string[];
+    model_used: string;
+    lint_warnings?: string[];
+    quality?: DraftQualityScore;
+  }>(`/api/outreach/messages/${messageId}/regenerate`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Demo-Passcode": passcode },
+    body: JSON.stringify(payload),
+  });
+
+export const fetchWhatsappDraftApi = (buyerId: number, productName = "Caustic Soda Flakes (NaOH 99%)") =>
+  reqJson<{ whatsapp_number: string; message: string; wa_url: string }>(
+    `/api/outreach/buyers/${buyerId}/whatsapp-draft`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ product_name: productName }),
+    }
+  );
+
 export const cleanupNoisyBuyersApi = (apply: boolean, passcode: string) =>
   reqJson<{
     applied: boolean;
     deleted_count: number;
     renamed_count: number;
+    notes_deduped_count?: number;
     contact_pages_cleaned: number;
     preview: { id: number; company_name: string; country: string; reason: string }[];
+    rename_preview?: { id: number; from: string; to: string }[];
   }>(`/api/buyers/cleanup?apply=${apply ? "true" : "false"}`, {
     method: "POST",
     headers: { "X-Demo-Passcode": passcode },

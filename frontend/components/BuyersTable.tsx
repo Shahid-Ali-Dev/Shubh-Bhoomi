@@ -114,6 +114,9 @@ export default function BuyersTable({ buyers, onNotify, onVerifyWithAi }: Buyers
   const [crmStages, setCrmStages] = useState<Record<string, CrmStage>>(() => loadCrmStages());
   const [pageSize, setPageSize] = useState<number>(() => loadPageSize());
   const [currentPage, setCurrentPage] = useState(1);
+  const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
+
+  const rowKey = (b: BuyerRow) => `${b.company_name}__${b.country}`;
 
   const changePageSize = (nextSize: number) => {
     const clamped = PAGE_SIZE_OPTIONS.includes(nextSize as (typeof PAGE_SIZE_OPTIONS)[number])
@@ -187,6 +190,72 @@ export default function BuyersTable({ buyers, onNotify, onVerifyWithAi }: Buyers
     () => filtered.slice(startIdx, startIdx + pageSize),
     [filtered, startIdx, pageSize]
   );
+
+  const selectedBuyers = useMemo(
+    () => filtered.filter((b) => selectedKeys.includes(rowKey(b))),
+    [filtered, selectedKeys]
+  );
+  const allVisibleSelected = useMemo(
+    () => paginated.length > 0 && paginated.every((b) => selectedKeys.includes(rowKey(b))),
+    [paginated, selectedKeys]
+  );
+  const toggleSelect = (b: BuyerRow) => {
+    const k = rowKey(b);
+    setSelectedKeys((prev) => (prev.includes(k) ? prev.filter((x) => x !== k) : [...prev, k]));
+  };
+  const toggleAllVisible = () => {
+    const keys = paginated.map(rowKey);
+    if (allVisibleSelected) {
+      setSelectedKeys((prev) => prev.filter((k) => !keys.includes(k)));
+    } else {
+      setSelectedKeys((prev) => Array.from(new Set([...prev, ...keys])));
+    }
+  };
+  const applyBulkCrmStage = (stage: CrmStage) => {
+    if (!selectedBuyers.length) return;
+    setCrmStages((prev) => {
+      const next = { ...prev };
+      selectedBuyers.forEach((b) => {
+        next[b.company_name] = stage;
+      });
+      try {
+        window.localStorage.setItem(CRM_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // Ignore storage errors
+      }
+      return next;
+    });
+    onNotify?.(`Updated ${selectedBuyers.length} selected buyer(s) → ${stage}`);
+  };
+  const formatCard = (b: BuyerRow) =>
+    [
+      b.company_name,
+      `${b.country} · ${b.industry_sector}`,
+      b.email ? `Email: ${b.email}` : "",
+      b.phone ? `Phone: ${b.phone.split("\n")[0]}` : "",
+      b.whatsapp_label ? `WhatsApp: ${b.whatsapp_label.replace("WA · ", "")}` : "",
+      b.website_url ? `Web: ${b.website_url}` : "",
+    ]
+      .filter(Boolean)
+      .join(" | ");
+  const exportSelectedCsv = () => {
+    if (!selectedBuyers.length) return;
+    downloadBuyersCsv(selectedBuyers, crmStages, "shubh_bhoomi_buyers_selected.csv");
+    onNotify?.(`Exported ${selectedBuyers.length} selected buyer(s) to CSV.`);
+  };
+  const exportSelectedJson = () => {
+    if (!selectedBuyers.length) return;
+    const enriched = selectedBuyers.map((b) => ({
+      ...b,
+      crm_stage: crmStages[b.company_name] || "New",
+    }));
+    triggerBlobDownload(
+      JSON.stringify(enriched, null, 2),
+      "shubh_bhoomi_buyers_selected.json",
+      "application/json;charset=utf-8;"
+    );
+    onNotify?.(`Exported ${selectedBuyers.length} selected buyer(s) to JSON.`);
+  };
 
   const toggleSort = (field: SortField) => {
     setCurrentPage(1);
@@ -408,6 +477,91 @@ export default function BuyersTable({ buyers, onNotify, onVerifyWithAi }: Buyers
         </div>
       </div>
 
+      {/* Multi-Select Bulk Action Bar */}
+      {selectedBuyers.length > 0 ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-[#0F1E33] px-4 py-2.5 text-xs text-white sm:px-5">
+          <div className="flex items-center gap-2">
+            <span className="rounded-full bg-teal-500/25 px-2 py-0.5 text-[11px] font-bold text-teal-200 tabular-nums">
+              {selectedBuyers.length} selected
+            </span>
+            <button
+              type="button"
+              onClick={() => setSelectedKeys(filtered.map(rowKey))}
+              className="text-[11px] text-slate-300 underline hover:text-white"
+            >
+              Select all {filtered.length}
+            </button>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                const emails = Array.from(new Set(selectedBuyers.map((b) => b.email).filter(Boolean)));
+                if (!emails.length) {
+                  onNotify?.("No emails found among selected buyers.");
+                  return;
+                }
+                void copyText(emails.join(", "), "sel-emails", `Copied ${emails.length} email(s).`);
+              }}
+              className="inline-flex items-center gap-1 rounded-md bg-white/15 px-2.5 py-1 text-[11px] font-medium hover:bg-white/25"
+            >
+              <Copy className="h-3 w-3" /> Copy Emails
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                void copyText(
+                  selectedBuyers.map(formatCard).join("\n"),
+                  "sel-cards",
+                  `Copied ${selectedBuyers.length} contact card(s).`
+                )
+              }
+              className="inline-flex items-center gap-1 rounded-md bg-white/15 px-2.5 py-1 text-[11px] font-medium hover:bg-white/25"
+            >
+              <Copy className="h-3 w-3" /> Contact Cards
+            </button>
+            <select
+              aria-label="Set CRM stage for selected buyers"
+              defaultValue=""
+              onChange={(e) => {
+                if (!e.target.value) return;
+                applyBulkCrmStage(e.target.value as CrmStage);
+                e.target.value = "";
+              }}
+              className="rounded-md border border-white/20 bg-slate-800 px-2 py-1 text-[11px] font-medium text-white focus:outline-none"
+            >
+              <option value="">Set CRM Stage…</option>
+              {CRM_STAGES.map((st) => (
+                <option key={st} value={st}>
+                  Mark {st}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={exportSelectedCsv}
+              className="inline-flex items-center gap-1 rounded-md bg-teal-600 px-2.5 py-1 text-[11px] font-semibold hover:bg-teal-500"
+            >
+              <Download className="h-3 w-3" /> CSV
+            </button>
+            <button
+              type="button"
+              onClick={exportSelectedJson}
+              className="inline-flex items-center gap-1 rounded-md bg-white/15 px-2.5 py-1 text-[11px] font-medium hover:bg-white/25"
+            >
+              <FileCode2 className="h-3 w-3" /> JSON
+            </button>
+            <button
+              type="button"
+              onClick={() => setSelectedKeys([])}
+              className="rounded-md px-2 py-1 text-[11px] text-slate-300 hover:bg-white/10 hover:text-white"
+            >
+              Clear
+            </button>
+          </div>
+        </div>
+      ) : null}
+
       {/* Mobile Card List (< md) */}
       <div className="divide-y divide-slate-100 md:hidden">
         {paginated.map((b, idx) => {
@@ -415,14 +569,24 @@ export default function BuyersTable({ buyers, onNotify, onVerifyWithAi }: Buyers
             ? b.buyer_fit_notes.split("|").map((t) => t.trim()).filter(Boolean)
             : [];
           const stage = crmStages[b.company_name] || "New";
+          const isChecked = selectedKeys.includes(rowKey(b));
           return (
-            <div key={`m-${b.company_name}-${idx}`} className="space-y-3 p-4">
+            <div key={`m-${b.company_name}-${idx}`} className={`space-y-3 p-4 ${isChecked ? "bg-teal-50/40" : ""}`}>
               <div className="flex items-start justify-between gap-2">
-                <div className="min-w-0">
-                  <p className="text-sm font-bold text-slate-900">{b.company_name}</p>
-                  <p className="mt-0.5 text-[11px] text-slate-500">
-                    {b.country} · {b.industry_sector}
-                  </p>
+                <div className="flex min-w-0 items-start gap-2.5">
+                  <input
+                    type="checkbox"
+                    checked={isChecked}
+                    onChange={() => toggleSelect(b)}
+                    aria-label={`Select ${b.company_name}`}
+                    className="mt-1 h-4 w-4 shrink-0 accent-[#0F766E]"
+                  />
+                  <div className="min-w-0">
+                    <p className="text-sm font-bold text-slate-900">{b.company_name}</p>
+                    <p className="mt-0.5 text-[11px] text-slate-500">
+                      {b.country} · {b.industry_sector}
+                    </p>
+                  </div>
                 </div>
                 <select
                   aria-label={`CRM stage for ${b.company_name}`}
@@ -553,6 +717,15 @@ export default function BuyersTable({ buyers, onNotify, onVerifyWithAi }: Buyers
         <table className="w-full min-w-[980px] border-collapse text-left text-xs">
           <thead>
             <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+              <th className="w-10 px-3 py-3 text-center">
+                <input
+                  type="checkbox"
+                  checked={allVisibleSelected}
+                  onChange={toggleAllVisible}
+                  aria-label="Select all visible buyers"
+                  className="h-3.5 w-3.5 accent-[#0F766E]"
+                />
+              </th>
               <th className="px-4 py-3 sm:px-5">
                 <button
                   type="button"
@@ -605,8 +778,18 @@ export default function BuyersTable({ buyers, onNotify, onVerifyWithAi }: Buyers
               const emailKey = `em-${b.company_name}-${idx}`;
               const phoneKey = `ph-${b.company_name}-${idx}`;
               const stage = crmStages[b.company_name] || "New";
+              const isChecked = selectedKeys.includes(rowKey(b));
               return (
-                <tr key={`${b.company_name}-${idx}`} className="align-top transition hover:bg-slate-50/70">
+                <tr key={`${b.company_name}-${idx}`} className={`align-top transition hover:bg-slate-50/70 ${isChecked ? "bg-teal-50/45" : ""}`}>
+                  <td className="px-3 py-3.5 text-center">
+                    <input
+                      type="checkbox"
+                      checked={isChecked}
+                      onChange={() => toggleSelect(b)}
+                      aria-label={`Select ${b.company_name}`}
+                      className="mt-1 h-3.5 w-3.5 accent-[#0F766E]"
+                    />
+                  </td>
                   <td className="px-4 py-3.5 sm:px-5">
                     <p className="font-semibold text-slate-900">{b.company_name}</p>
                     <p className="mt-0.5 max-w-[230px] text-[11px] text-slate-500">

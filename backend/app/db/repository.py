@@ -23,6 +23,7 @@ from app.db.models import (
     MarketTimeseries,
     ResearchRun,
 )
+from app.services.outreach.personalization import compute_lead_flags
 from app.utils import (
     domain_label,
     is_valid_email,
@@ -506,6 +507,17 @@ def upsert_buyers_batch(
 # ==========================================
 def serialize_buyer(b: Buyer, include_details: bool = False) -> dict:
     wa_url = wa_url_from_display(b.primary_whatsapp)
+    flags = compute_lead_flags(
+        company_name=b.company_name,
+        website_url=b.website_url,
+        website_status=b.website_status,
+        email=b.primary_email,
+        phone=b.primary_phone,
+        whatsapp=b.primary_whatsapp,
+        contact_page_url=b.contact_page_url,
+        buyer_fit_notes=b.buyer_fit_notes,
+        verification_source_url=b.verification_source_url,
+    )
     item = {
         "id": b.id,
         "hs_code": b.hs_code,
@@ -523,7 +535,7 @@ def serialize_buyer(b: Buyer, include_details: bool = False) -> dict:
         "whatsapp_url": wa_url,
         "contact_page_label": "Contact Page" if b.contact_page_url else "",
         "contact_page_url": b.contact_page_url,
-        "buyer_fit_notes": b.buyer_fit_notes,
+        "buyer_fit_notes": flags["deduped_notes"],
         "fit_score_rule": b.fit_score_rule,
         "ml_fit_prob": b.ml_fit_prob,
         "ml_tier": b.ml_tier,
@@ -536,11 +548,14 @@ def serialize_buyer(b: Buyer, include_details: bool = False) -> dict:
         "verification_source_url": b.verification_source_url,
         "verified_at": _fmt_dt(b.last_verified_at),
         "first_seen_at": _fmt_dt(b.first_seen_at),
+        **flags,
+        "has_enrichment": bool(isinstance(b.scrape_meta_json, dict) and b.scrape_meta_json.get("enrichment")),
     }
     if include_details:
         item["source_urls"] = b.source_urls_json or []
         item["ml_explanation"] = b.ml_explanation_json
         item["scrape_meta"] = b.scrape_meta_json or {}
+        item["enrichment"] = (b.scrape_meta_json or {}).get("enrichment") if isinstance(b.scrape_meta_json, dict) else None
         item["human_label_note"] = b.human_label_note
         item["contacts"] = [
             {
@@ -588,6 +603,7 @@ def query_buyers_paginated(
     ml_tier: str = "",
     human_label: str = "",
     outreach_status: str = "",
+    quick_filter: str = "",
     sort_by: str = "fit_score_rule",
     sort_dir: str = "desc",
 ) -> dict:
@@ -643,14 +659,70 @@ def query_buyers_paginated(
         "country": Buyer.country,
         "last_verified_at": Buyer.last_verified_at,
         "first_seen_at": Buyer.first_seen_at,
+        "outreach_status": Buyer.outreach_status,
     }
+    qf = quick_filter.strip().lower()
     col = sort_cols.get(sort_by, Buyer.fit_score_rule)
     order_fn = asc if sort_dir.lower() == "asc" else desc
     stmt = stmt.order_by(order_fn(col), desc(Buyer.id))
 
-    total = int(db.scalar(count_stmt) or 0)
     limit = max(1, min(limit, 500))
     page = max(1, page)
+
+    if qf:
+        all_rows = db.scalars(stmt).all()
+        serialized = [serialize_buyer(b) for b in all_rows]
+        if qf == "outreach_ready":
+            serialized = [x for x in serialized if x["personalization_ready"]]
+        elif qf == "named_contacts":
+            serialized = [x for x in serialized if x["contact_name_hint"]]
+        elif qf == "whatsapp_only":
+            serialized = [x for x in serialized if x["whatsapp_url"] and not x["email"]]
+        elif qf == "has_whatsapp":
+            serialized = [x for x in serialized if x["whatsapp_url"]]
+        elif qf == "needs_review":
+            serialized = [x for x in serialized if x["is_noise_suspect"] or x["foreign_phone_flag"] or x["email_domain_mismatch"] or x["possible_duplicate"]]
+        elif qf == "foreign_phone":
+            serialized = [x for x in serialized if x["foreign_phone_flag"]]
+        elif qf == "duplicates":
+            serialized = [x for x in serialized if x["possible_duplicate"]]
+        elif qf == "noise":
+            serialized = [x for x in serialized if x["is_noise_suspect"]]
+        elif qf == "missing_email":
+            serialized = [x for x in serialized if not x["email"]]
+        elif qf == "unlabeled":
+            serialized = [x for x in serialized if not x["human_label"]]
+        elif qf == "bonus":
+            serialized = [x for x in serialized if x["bonus_overlap"]]
+
+        if sort_by == "contact_coverage":
+            serialized.sort(key=lambda x: x["contact_coverage_score"], reverse=(sort_dir.lower() != "asc"))
+
+        total = len(serialized)
+        start = (page - 1) * limit
+        return {
+            "items": serialized[start:start + limit],
+            "total": total,
+            "page": page,
+            "limit": limit,
+            "pages": max(1, (total + limit - 1) // limit),
+        }
+
+    if sort_by == "contact_coverage":
+        all_rows = db.scalars(stmt).all()
+        serialized = [serialize_buyer(b) for b in all_rows]
+        serialized.sort(key=lambda x: x["contact_coverage_score"], reverse=(sort_dir.lower() != "asc"))
+        total = len(serialized)
+        start = (page - 1) * limit
+        return {
+            "items": serialized[start:start + limit],
+            "total": total,
+            "page": page,
+            "limit": limit,
+            "pages": max(1, (total + limit - 1) // limit),
+        }
+
+    total = int(db.scalar(count_stmt) or 0)
     rows = db.scalars(stmt.offset((page - 1) * limit).limit(limit)).all()
 
     return {
@@ -720,6 +792,47 @@ def get_buyer_stats(db: Session, hs_code: str = "") -> dict:
         (lbl or "unlabeled"): int(cnt)
         for lbl, cnt in db.execute(by_label_q.group_by(Buyer.human_label)).all()
     }
+    # Compute live data-health metrics for the Leads Explorer health strip
+    all_rows = db.scalars(base).all()
+    health = {
+        "outreach_ready": 0,
+        "named_contacts": 0,
+        "foreign_phone": 0,
+        "duplicates": 0,
+        "noise_suspect": 0,
+        "email_typos": 0,
+        "whatsapp_only": 0,
+        "missing_email": 0,
+    }
+    for b in all_rows:
+        fl = compute_lead_flags(
+            company_name=b.company_name,
+            website_url=b.website_url,
+            website_status=b.website_status,
+            email=b.primary_email,
+            phone=b.primary_phone,
+            whatsapp=b.primary_whatsapp,
+            contact_page_url=b.contact_page_url,
+            buyer_fit_notes=b.buyer_fit_notes,
+            verification_source_url=b.verification_source_url,
+        )
+        if fl["personalization_ready"]:
+            health["outreach_ready"] += 1
+        if fl["contact_name_hint"]:
+            health["named_contacts"] += 1
+        if fl["foreign_phone_flag"]:
+            health["foreign_phone"] += 1
+        if fl["possible_duplicate"]:
+            health["duplicates"] += 1
+        if fl["is_noise_suspect"]:
+            health["noise_suspect"] += 1
+        if fl["email_domain_mismatch"]:
+            health["email_typos"] += 1
+        if b.primary_whatsapp and not b.primary_email:
+            health["whatsapp_only"] += 1
+        if not b.primary_email:
+            health["missing_email"] += 1
+
     return {
         "total_buyers": total,
         "verified_sites": verified_sites,
@@ -729,7 +842,40 @@ def get_buyer_stats(db: Session, hs_code: str = "") -> dict:
         "entity_verified": entity_verified,
         "by_country": by_country,
         "by_human_label": by_label,
+        "health": health,
     }
+
+
+def get_duplicate_groups(db: Session) -> list[dict]:
+    """Groups buyers that share canonical_domain across countries or carry duplicate notes."""
+    buyers = db.scalars(select(Buyer).order_by(Buyer.canonical_domain.asc(), Buyer.id.asc())).all()
+    by_dom: Dict[str, List[dict]] = {}
+    for b in buyers:
+        dom = (b.canonical_domain or "").strip().lower()
+        if not dom:
+            continue
+        by_dom.setdefault(dom, []).append(serialize_buyer(b))
+    groups = []
+    for dom, members in by_dom.items():
+        if len(members) > 1:
+            groups.append({
+                "key": dom,
+                "reason": "shared_domain_across_rows",
+                "count": len(members),
+                "countries": sorted({m["country"] for m in members}),
+                "items": members,
+            })
+    # Also surface buyers flagged with possible_duplicate in audit notes
+    note_flagged = [serialize_buyer(b) for b in buyers if "possible duplicate" in (b.buyer_fit_notes or "").lower()]
+    if note_flagged:
+        groups.append({
+            "key": "note-flagged",
+            "reason": "flagged_in_audit_notes",
+            "count": len(note_flagged),
+            "countries": sorted({m["country"] for m in note_flagged}),
+            "items": note_flagged,
+        })
+    return groups
 
 
 def compute_run_diff(db: Session, job_id: str) -> Optional[dict]:

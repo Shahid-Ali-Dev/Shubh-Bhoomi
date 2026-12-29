@@ -38,6 +38,7 @@ import type {
 } from "@/lib/types";
 import AiMascot from "./AiMascot";
 import MarkdownRenderer from "./MarkdownRenderer";
+import { useBodyScrollLock } from "./shell/useBodyScrollLock";
 
 interface AiCopilotDrawerProps {
   open: boolean;
@@ -118,6 +119,7 @@ export default function AiCopilotDrawer({
 
   const endRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  useBodyScrollLock(open);
   const exportMenuRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -259,7 +261,7 @@ export default function AiCopilotDrawer({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex justify-end bg-slate-900/45 backdrop-blur-[1px]"
+      className="fixed inset-0 z-50 flex justify-end bg-slate-900/50"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -268,7 +270,7 @@ export default function AiCopilotDrawer({
         role="dialog"
         aria-modal="true"
         aria-label="Bhoomi AI Trade Copilot"
-        className="flex h-[100dvh] w-full flex-col border-l border-slate-200 bg-white shadow-2xl sm:max-w-xl"
+        className="flex h-[100dvh] w-full flex-col overflow-hidden border-l border-slate-200 bg-white shadow-2xl sm:max-w-xl"
       >
         {/* Header */}
         <div className="flex shrink-0 items-start justify-between gap-2.5 border-b border-slate-200 bg-gradient-to-r from-[#1B365D] to-[#0F766E] px-4 py-3.5 text-white sm:px-5 sm:py-4">
@@ -414,8 +416,11 @@ export default function AiCopilotDrawer({
           </div>
         ) : null}
 
-        {/* Messages Area */}
-        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain bg-slate-50/70 px-3.5 py-4 sm:px-5">
+        {/* Messages Area (GPU-smooth independent scroll) */}
+        <div
+          className="min-h-0 flex-1 overflow-y-auto overscroll-contain bg-slate-50/70 px-3.5 py-4 sm:px-5"
+          style={{ WebkitOverflowScrolling: "touch" }}
+        >
           {messages.length === 0 ? (
             <div className="space-y-4">
               <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs sm:p-5">
@@ -460,6 +465,7 @@ export default function AiCopilotDrawer({
               {messages.map((msg) => (
                 <div
                   key={msg.id}
+                  style={{ contentVisibility: "auto", containIntrinsicSize: "120px" }}
                   className={`flex gap-2 ${msg.role === "user" ? "justify-end" : "justify-start"}`}
                 >
                   {msg.role === "assistant" ? (

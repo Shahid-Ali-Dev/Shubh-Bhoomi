@@ -57,12 +57,45 @@ def get_db() -> Generator[Session, None, None]:
         db.close()
 
 
+def _ensure_sender_profile_columns() -> None:
+    """Idempotently adds v2.5 SenderProfile columns on existing SQLite/Postgres databases."""
+    new_cols = [
+        ("sender_title", "VARCHAR(120) DEFAULT 'Export Manager'"),
+        ("phone_whatsapp", "VARCHAR(80) DEFAULT ''"),
+        ("website_url", "VARCHAR(260) DEFAULT ''"),
+        ("linkedin_url", "VARCHAR(260) DEFAULT ''"),
+        ("company_oneliner", "VARCHAR(300) DEFAULT 'Direct Indian exporter of industrial chemicals & gum powders'"),
+        ("moq", "VARCHAR(120) DEFAULT '1 x 20-ft FCL (24-25 MT)'"),
+        ("sample_policy", "VARCHAR(200) DEFAULT 'Batch COA & lab sample available before order'"),
+        ("lead_time", "VARCHAR(120) DEFAULT '7-10 days from PO/LC to vessel loading'"),
+        ("payment_terms", "VARCHAR(160) DEFAULT 'T/T or irrevocable LC at sight'"),
+    ]
+    try:
+        if IS_POSTGRES:
+            with engine.begin() as conn:
+                for col, ddl in new_cols:
+                    conn.execute(text(f"ALTER TABLE sender_profiles ADD COLUMN IF NOT EXISTS {col} {ddl};"))
+        else:
+            with engine.begin() as conn:
+                existing = {
+                    row[1]
+                    for row in conn.execute(text("PRAGMA table_info(sender_profiles);")).fetchall()
+                }
+                if existing:
+                    for col, ddl in new_cols:
+                        if col not in existing:
+                            conn.execute(text(f"ALTER TABLE sender_profiles ADD COLUMN {col} {ddl};"))
+    except Exception as exc:
+        logger.warning("Could not run additive sender_profiles migration: %s", exc)
+
+
 def init_db() -> None:
     """Creates tables safely (idempotent) and enables pg_trgm on Postgres when available."""
     from app.db import models  # noqa: F401 — ensure all models registered on Base.metadata
     from app.db import outreach_models  # noqa: F401 — ensure outreach tables registered
 
     Base.metadata.create_all(bind=engine)
+    _ensure_sender_profile_columns()
 
     if IS_POSTGRES:
         try:

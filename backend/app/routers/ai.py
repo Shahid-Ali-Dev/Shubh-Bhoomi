@@ -184,3 +184,72 @@ def chat_with_ai_agent(req: ChatRequest):
         tool_steps=[AgentStepTrace(**step) for step in tool_steps],
         sources_used=sources_used,
     )
+
+
+@router.post("/ai/market-brief")
+def generate_market_forecast_brief(
+    hs_code: str = "281511",
+):
+    """Generates a concise trade entry brief from multi-year market timeseries & forecasts."""
+    import json
+    from pydantic import BaseModel, Field
+    from app.db.session import SessionLocal
+    from app.ml.forecaster import forecast_all_markets
+    from app.services.llm import _run_with_fallback
+    from app.services.timeseries import get_market_timeseries_summary
+
+    class MarketBriefPayload(BaseModel):
+        headline: str = Field(description="Crisp 8-14 word executive takeaway.")
+        summary: str = Field(description="2-3 sentences summarizing demand growth, India share, and best entry order.")
+        entry_order: list[str] = Field(description="Top countries ranked with 1 short reason each.")
+        watchouts: list[str] = Field(description="2-3 concrete supply/volatility/forecast risks.")
+
+    with SessionLocal() as db:
+        ts = get_market_timeseries_summary(db, hs_code=hs_code)
+        fc = forecast_all_markets(db, hs_code=hs_code, horizon=2)
+
+    countries = ts.get("countries") or []
+    if not countries:
+        raise HTTPException(status_code=400, detail="No market timeseries data yet. Run Backfill first.")
+
+    ranked = sorted(countries, key=lambda c: c["metrics"]["opportunity_index"], reverse=True)
+    if not GEMINI_API_KEY and not GROQ_API_KEY:
+        top = ranked[0]
+        return {
+            "headline": f"Lead with {top['country']} (Opportunity {top['metrics']['opportunity_index']}/100)",
+            "summary": f"Across {len(ranked)} tracked HS {hs_code} markets, {top['country']} ranks #1 with {top['metrics']['latest_india_share_pct']}% India share and {top['metrics'].get('cagr_3y_pct') or 'N/A'}% 3Y CAGR.",
+            "entry_order": [f"{c['country']} — Opp {c['metrics']['opportunity_index']}/100, India share {c['metrics']['latest_india_share_pct']}%" for c in ranked[:5]],
+            "watchouts": ["Configure Gemini/Groq API key for deeper narrative risk analysis.", "Monitor forecast 80% CI width before locking annual container commitments."],
+            "model_used": "deterministic:summary",
+        }
+
+    gemini_client = create_gemini_client()
+    try:
+        compact = [
+            {
+                "country": c["country"],
+                "metrics": c["metrics"],
+                "forecast": next((x.get("forecasts", [])[:1] for x in fc.get("countries", []) if x["country"] == c["country"]), []),
+                "model": next((x.get("selected_model") for x in fc.get("countries", []) if x["country"] == c["country"]), None),
+            }
+            for c in ranked[:6]
+        ]
+        payload, model_used = _run_with_fallback(
+            gemini_client=gemini_client,
+            prompt=f"Write a crisp export entry brief for Indian HS {hs_code} trade based ONLY on this data:\n{json.dumps(compact, indent=2)}",
+            schema_cls=MarketBriefPayload,
+            system_role="You are a concise B2B export trade analyst. Return valid json only.",
+        )
+        return {**payload.model_dump(), "model_used": model_used}
+    except Exception:
+        top = ranked[0]
+        return {
+            "headline": f"Prioritize {top['country']} for HS {hs_code} entry",
+            "summary": f"{top['country']} leads the opportunity ranking ({top['metrics']['opportunity_index']}/100) with {top['metrics']['latest_india_share_pct']}% India supply share.",
+            "entry_order": [f"{c['country']} — Opp {c['metrics']['opportunity_index']}/100, latest {c['metrics']['latest_value_usd']:,.0f} USD" for c in ranked[:5]],
+            "watchouts": ["Verify freight swings and local stock levels before committing fixed CFR pricing.", "Use rolling-origin backtest error bars when sizing quarterly targets."],
+            "model_used": "deterministic:fallback",
+        }
+    finally:
+        if gemini_client is not None:
+            gemini_client.close()

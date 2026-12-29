@@ -27,6 +27,7 @@ import type {
   PresetsResponse,
   UpdateRequestPayload,
 } from "@/lib/types";
+import { useBodyScrollLock } from "./shell/useBodyScrollLock";
 
 interface UpdateConfigDialogProps {
   open: boolean;
@@ -71,6 +72,7 @@ export default function UpdateConfigDialog({
   const [engineState, setEngineState] = useState<BackendStatus>("checking");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
+  useBodyScrollLock(open);
   const [job, setJob] = useState<JobStatusResponse | null>(null);
   const [elapsedSec, setElapsedSec] = useState(0);
 
@@ -179,7 +181,6 @@ export default function UpdateConfigDialog({
     buyersPerCountry === 3;
 
   const estimatedBuyers = isDefaultWeightedTen ? 10 : topNCountries * buyersPerCountry;
-  const estimatedSecs = topNCountries * (refreshBuyers ? 25 : 8);
 
   async function handleRun(e: React.FormEvent) {
     e.preventDefault();
@@ -252,7 +253,7 @@ export default function UpdateConfigDialog({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/55 p-0 backdrop-blur-xs sm:items-center sm:p-4"
+      className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/55 p-0 sm:items-center sm:p-4"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}

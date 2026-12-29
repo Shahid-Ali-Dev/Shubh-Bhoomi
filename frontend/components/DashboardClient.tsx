@@ -341,7 +341,7 @@ export default function DashboardClient() {
         <button
           type="button"
           onClick={() => setDialogOpen(true)}
-          className="fixed right-5 bottom-18 z-40 inline-flex items-center gap-2.5 rounded-full border border-slate-700 bg-slate-900 px-4 py-2.5 text-xs font-medium text-white shadow-xl transition hover:bg-slate-800"
+          className="fixed right-4 bottom-36 z-40 inline-flex items-center gap-2.5 rounded-full border border-slate-700 bg-slate-900 px-4 py-2.5 text-xs font-medium text-white shadow-xl transition hover:bg-slate-800 md:right-5 md:bottom-18"
         >
           <Loader2 className="h-3.5 w-3.5 animate-spin text-teal-400" />
           <span className="max-w-[200px] truncate">{activeJob.step}</span>
@@ -357,7 +357,7 @@ export default function DashboardClient() {
           type="button"
           onClick={() => setChatOpen(true)}
           aria-label="Open Bhoomi AI Copilot"
-          className="group fixed right-4 bottom-4 z-40 inline-flex items-center gap-2 rounded-full border border-teal-200/80 bg-white py-1.5 pr-3.5 pl-1.5 text-xs font-semibold text-[#1B365D] shadow-lg transition hover:-translate-y-0.5 hover:border-[#0F766E] hover:shadow-xl sm:right-5 sm:bottom-5"
+          className="group fixed right-3.5 bottom-20 z-30 inline-flex items-center gap-2 rounded-full border border-teal-200/80 bg-white py-1.5 pr-3 pl-1.5 text-xs font-semibold text-[#1B365D] shadow-lg transition hover:-translate-y-0.5 hover:border-[#0F766E] hover:shadow-xl md:right-5 md:bottom-5 md:pr-3.5"
         >
           <span className="relative flex h-9 w-9 items-center justify-center rounded-full bg-gradient-to-br from-[#1B365D] to-[#0F766E] p-1 shadow-xs">
             <AiMascot
@@ -389,7 +389,7 @@ export default function DashboardClient() {
       {toast ? (
         <div
           role="status"
-          className="fixed bottom-18 left-1/2 z-[60] flex max-w-[90vw] -translate-x-1/2 items-center gap-2 rounded-full border border-slate-800 bg-slate-900 px-4 py-2 text-xs font-medium text-white shadow-lg sm:bottom-5"
+          className="fixed bottom-36 left-1/2 z-[60] flex max-w-[90vw] -translate-x-1/2 items-center gap-2 rounded-full border border-slate-800 bg-slate-900 px-4 py-2 text-xs font-medium text-white shadow-lg md:bottom-5"
         >
           <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
           <span className="truncate">{toast}</span>
