@@ -51,6 +51,10 @@ SPA_SHELL_RE = re.compile(
     r'(?:id=["\'](?:root|__next|app)["\'][^>]*>\s*</div|enable javascript|please turn on javascript|cf-browser-verification)',
     re.I,
 )
+SOFT_403_TITLE_RE = re.compile(
+    r"^\s*(?:403|access\s+denied|forbidden|just\s+a\s+moment|attention\s+required|error\s+403|blocked)\b",
+    re.I,
+)
 
 
 @dataclass
@@ -164,6 +168,7 @@ async def fetch_html_async(
     allow_playwright: bool = False,
     pw_sem: Optional[asyncio.Semaphore] = None,
     check_robots: bool = True,
+    h1_client: Optional[httpx.AsyncClient] = None,
 ) -> Tuple[int, str, str, bool]:
     """
     Fetches limited HTML via pooled HTTP/2 async httpx client.
@@ -222,6 +227,13 @@ async def fetch_html_async(
                     except Exception:
                         pass
 
+            # Detect soft-403 / WAF challenge pages that return HTTP 200
+            if code == 200 and html:
+                tm = HTML_TITLE_RE.search(html[:12_000])
+                if tm and SOFT_403_TITLE_RE.search(re.sub(r"\s+", " ", tm.group(1)).strip()):
+                    code = 403
+                    html = ""
+
             if code < 400:
                 telemetry.ok += 1
             elif code in (401, 403, 406, 429):
@@ -229,19 +241,20 @@ async def fetch_html_async(
             else:
                 telemetry.failed += 1
             return code, final_url, html, used_pw
-        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.RemoteProtocolError, httpx.ReadError):
-            # Single fast HTTP/1.1 fallback retry for servers that reset HTTP/2 handshakes (e.g. WordPress/Cloudflare edge)
-            try:
-                async with httpx.AsyncClient(
-                    headers=BROWSER_HEADERS,
-                    http2=False,
-                    timeout=httpx.Timeout(6.0, connect=4.0),
-                    follow_redirects=True,
-                ) as h1_client:
-                    r1 = await h1_client.get(clean)
+        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.RemoteProtocolError, httpx.ReadError, httpx.TimeoutException) as first_exc:
+            # Reuse a SINGLE shared HTTP/1.1 client for handshake/timeout fallback (never spawn a new pool per URL!)
+            if h1_client is not None:
+                try:
+                    r1 = await h1_client.get(clean, timeout=httpx.Timeout(9.0, connect=5.0))
                     code = r1.status_code
                     final_url = str(r1.url) or clean
-                    html = r1.text[:MAX_HTML_BYTES] if code < 400 else ""
+                    ctype = (r1.headers.get("content-type") or "").lower()
+                    html = r1.text[:MAX_HTML_BYTES] if (code < 400 and ("text/html" in ctype or not ctype)) else ""
+                    if code == 200 and html:
+                        tm = HTML_TITLE_RE.search(html[:12_000])
+                        if tm and SOFT_403_TITLE_RE.search(re.sub(r"\s+", " ", tm.group(1)).strip()):
+                            code = 403
+                            html = ""
                     if code < 400:
                         telemetry.ok += 1
                     elif code in (401, 403, 406, 429):
@@ -250,15 +263,13 @@ async def fetch_html_async(
                         telemetry.failed += 1
                     telemetry.latencies_ms.append((time.perf_counter() - t0) * 1000)
                     return code, final_url, html, False
-            except Exception:
+                except Exception:
+                    pass
+            if not isinstance(first_exc, httpx.TimeoutException):
                 limiter.mark_dead(clean, ttl_sec=180.0)
-                telemetry.failed += 1
-                telemetry.latencies_ms.append((time.perf_counter() - t0) * 1000)
-                return -1, clean, "", False
-        except httpx.TimeoutException:
             telemetry.failed += 1
             telemetry.latencies_ms.append((time.perf_counter() - t0) * 1000)
-            return -3, clean, "", False
+            return (-3 if isinstance(first_exc, httpx.TimeoutException) else -1), clean, "", False
         except Exception:
             telemetry.failed += 1
             telemetry.latencies_ms.append((time.perf_counter() - t0) * 1000)
@@ -294,6 +305,7 @@ async def scrape_and_audit_buyer_async(
     verify_mx: bool = True,
     verify_gleif: bool = False,
     check_robots: bool = True,
+    h1_client: Optional[httpx.AsyncClient] = None,
 ) -> dict:
     """
     Fast async website scraper + contact extractor + parallel contact-page fan-out + audit.
@@ -332,6 +344,7 @@ async def scrape_and_audit_buyer_async(
     code, final_url, html, used_pw = await fetch_html_async(
         client, url, limiter, telemetry,
         allow_playwright=allow_playwright, pw_sem=pw_sem, check_robots=check_robots,
+        h1_client=h1_client,
     )
     used_pw_any = used_pw_any or used_pw
     http_code = code if code > 0 else None
@@ -384,9 +397,13 @@ async def scrape_and_audit_buyer_async(
 
     # Fan-out top 2 contact/about pages concurrently (instead of sequential blocking!)
     sub_urls: List[str] = []
+    # Filter out non-human contact URLs (Cloudflare email-protection, /403, /wp-login, etc.)
     if contact_candidates:
         seen_c: Set[str] = set()
         for _, c_url in sorted(contact_candidates, key=lambda x: x[0]):
+            low_cu = c_url.lower()
+            if any(bad in low_cu for bad in ("/cdn-cgi/", "email-protection", "/403", "/wp-login", "/careers", "product-category")):
+                continue
             if c_url not in seen_c and c_url.rstrip("/") != url.rstrip("/"):
                 seen_c.add(c_url)
                 sub_urls.append(c_url)
@@ -411,6 +428,7 @@ async def scrape_and_audit_buyer_async(
                 fetch_html_async(
                     client, t_url, limiter, telemetry,
                     allow_playwright=False, check_robots=check_robots,
+                    h1_client=h1_client,
                 )
                 for t_url in fetch_targets
             ),
@@ -535,15 +553,17 @@ async def scrape_buyers_concurrently(
     verify_gleif: bool = False,
     check_robots: bool = True,
     client: Optional[httpx.AsyncClient] = None,
+    h1_client: Optional[httpx.AsyncClient] = None,
+    global_sem: Optional[asyncio.Semaphore] = None,
     on_progress: Optional[Callable[[int, int], None]] = None,
 ) -> Tuple[List[dict], dict]:
-    """Scrapes up to 1,000+ candidate websites concurrently with bounded pools and telemetry."""
+    """Scrapes up to 1,000+ candidate websites concurrently with bounded global pools and telemetry."""
     if not candidates:
         return [], ScrapeTelemetry().to_dict()
 
     telemetry = ScrapeTelemetry()
     limiter = DomainRateLimiter(per_domain=per_domain_limit)
-    global_sem = asyncio.Semaphore(max(1, max_concurrency))
+    sem = global_sem or asyncio.Semaphore(max(1, max_concurrency))
     pw_sem = asyncio.Semaphore(PLAYWRIGHT_MAX_CONCURRENCY) if allow_playwright else None
     done_count = 0
     total = len(candidates)
@@ -556,14 +576,28 @@ async def scrape_buyers_concurrently(
             verify=True,
             timeout=httpx.Timeout(SCRAPER_READ_TIMEOUT, connect=SCRAPER_CONNECT_TIMEOUT),
             limits=httpx.Limits(
-                max_connections=max(40, max_concurrency * 3),
-                max_keepalive_connections=max(20, max_concurrency),
+                max_connections=max(30, max_concurrency * 2),
+                max_keepalive_connections=max(15, max_concurrency),
+            ),
+        )
+
+    owns_h1 = h1_client is None
+    if owns_h1:
+        h1_client = httpx.AsyncClient(
+            headers=BROWSER_HEADERS,
+            http2=False,
+            verify=True,
+            timeout=httpx.Timeout(SCRAPER_READ_TIMEOUT, connect=SCRAPER_CONNECT_TIMEOUT),
+            follow_redirects=True,
+            limits=httpx.Limits(
+                max_connections=max(20, max_concurrency),
+                max_keepalive_connections=max(10, max_concurrency // 2),
             ),
         )
 
     async def _worker(item: dict) -> dict:
         nonlocal done_count
-        async with global_sem:
+        async with sem:
             result = await scrape_and_audit_buyer_async(
                 buyer=item,
                 product_keywords=product_keywords,
@@ -575,6 +609,7 @@ async def scrape_buyers_concurrently(
                 verify_mx=verify_mx,
                 verify_gleif=verify_gleif,
                 check_robots=check_robots,
+                h1_client=h1_client,
             )
             done_count += 1
             if on_progress and (done_count % 5 == 0 or done_count == total):
@@ -587,3 +622,5 @@ async def scrape_buyers_concurrently(
     finally:
         if owns_client and client is not None:
             await client.aclose()
+        if owns_h1 and h1_client is not None:
+            await h1_client.aclose()

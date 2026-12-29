@@ -102,10 +102,10 @@ SEARCH_PROVIDER_ORDER = [
 # ==========================================
 # V2 HIGH-THROUGHPUT SCRAPER & VERIFICATION
 # ==========================================
-SCRAPER_MAX_CONCURRENCY = int(os.getenv("SCRAPER_MAX_CONCURRENCY") or "25")
+SCRAPER_MAX_CONCURRENCY = int(os.getenv("SCRAPER_MAX_CONCURRENCY") or "12")
 SCRAPER_PER_DOMAIN_LIMIT = int(os.getenv("SCRAPER_PER_DOMAIN_LIMIT") or "2")
-SCRAPER_CONNECT_TIMEOUT = float(os.getenv("SCRAPER_CONNECT_TIMEOUT") or "4.0")
-SCRAPER_READ_TIMEOUT = float(os.getenv("SCRAPER_READ_TIMEOUT") or "7.0")
+SCRAPER_CONNECT_TIMEOUT = float(os.getenv("SCRAPER_CONNECT_TIMEOUT") or "6.0")
+SCRAPER_READ_TIMEOUT = float(os.getenv("SCRAPER_READ_TIMEOUT") or "10.0")
 # Smooth LLM pacing to avoid free-tier Gemini 503 & Groq 429 bursts
 LLM_MAX_CONCURRENCY = int(os.getenv("LLM_MAX_CONCURRENCY") or "1")
 LLM_MIN_INTERVAL_SEC = float(os.getenv("LLM_MIN_INTERVAL_SEC") or "1.5")

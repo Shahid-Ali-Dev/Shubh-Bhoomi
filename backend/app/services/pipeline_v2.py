@@ -88,6 +88,8 @@ async def discover_country_buyers_async(
     check_robots: bool = True,
     log_fn: Callable[[str], None] = print,
     on_stage_progress: Optional[Callable[[str], None]] = None,
+    h1_client: Optional[httpx.AsyncClient] = None,
+    global_scrape_sem: Optional[asyncio.Semaphore] = None,
 ) -> Tuple[List[dict], dict]:
     """
     Hybrid Zero-LLM-First discovery pipeline:
@@ -269,6 +271,8 @@ async def discover_country_buyers_async(
         verify_gleif=verify_gleif,
         check_robots=check_robots,
         client=http_client,
+        h1_client=h1_client,
+        global_sem=global_scrape_sem,
     )
 
     # Stage 4: 3-Stage Entity Resolution / Dedup
@@ -328,15 +332,18 @@ async def discover_verified_buyers_v2(
 
     gemini_client = create_gemini_client()
     llm_sem = asyncio.Semaphore(max(1, LLM_MAX_CONCURRENCY))
-    country_sem = asyncio.Semaphore(min(4, len(pending_countries)))
+    # Cap concurrent countries to 2 and share ONE global scrape semaphore + HTTP/1.1 fallback pool
+    # so free-tier containers never saturate sockets/CPU (keeps p95 latency ~6-10s instead of 40s+!)
+    country_sem = asyncio.Semaphore(min(2, len(pending_countries)))
+    global_scrape_sem = asyncio.Semaphore(max(1, SCRAPER_MAX_CONCURRENCY))
     all_records: List[dict] = []
     country_metrics: List[dict] = []
     done_counter = 0
     total_c = len(target_countries)
 
     limits = httpx.Limits(
-        max_connections=max(60, SCRAPER_MAX_CONCURRENCY * 3),
-        max_keepalive_connections=max(25, SCRAPER_MAX_CONCURRENCY),
+        max_connections=max(30, SCRAPER_MAX_CONCURRENCY * 2),
+        max_keepalive_connections=max(16, SCRAPER_MAX_CONCURRENCY),
     )
 
     try:
@@ -346,7 +353,14 @@ async def discover_verified_buyers_v2(
             verify=True,
             timeout=httpx.Timeout(SCRAPER_READ_TIMEOUT, connect=SCRAPER_CONNECT_TIMEOUT),
             limits=limits,
-        ) as http_client:
+        ) as http_client, httpx.AsyncClient(
+            headers=BROWSER_HEADERS,
+            http2=False,
+            verify=True,
+            follow_redirects=True,
+            timeout=httpx.Timeout(SCRAPER_READ_TIMEOUT, connect=SCRAPER_CONNECT_TIMEOUT),
+            limits=limits,
+        ) as h1_client:
             async with SearchRouter(http_client=http_client) as search_router:
 
                 async def _run_one(country_name: str):
@@ -381,6 +395,8 @@ async def discover_verified_buyers_v2(
                             check_robots=check_robots,
                             log_fn=log_fn,
                             on_stage_progress=on_stage_progress,
+                            h1_client=h1_client,
+                            global_scrape_sem=global_scrape_sem,
                         )
                     all_records.extend(rows)
                     country_metrics.append(met)

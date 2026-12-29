@@ -212,6 +212,8 @@ def cleanup_noisy_buyers_endpoint(
             reason = "unconfirmed_no_url"
         elif (b.primary_email or "").lower() in PLACEHOLDER_EMAILS:
             reason = "placeholder_email"
+        elif re.match(r"^\s*(?:403|access\s+denied|forbidden|error\s+403)\b", b.company_name or "", re.I):
+            reason = "soft_403_page"
 
         if reason:
             to_delete.append({"id": b.id, "company_name": b.company_name, "country": b.country, "reason": reason})
@@ -245,7 +247,7 @@ def cleanup_noisy_buyers_endpoint(
             if apply:
                 b.buyer_fit_notes = deduped
 
-        if "non-contact" in (b.contact_page_url or "").lower() or "product-category" in (b.contact_page_url or "").lower():
+        if any(bad in (b.contact_page_url or "").lower() for bad in ("non-contact", "product-category", "/cdn-cgi/", "email-protection", "/403")):
             contact_fixed += 1
             if apply:
                 b.contact_page_url = ""

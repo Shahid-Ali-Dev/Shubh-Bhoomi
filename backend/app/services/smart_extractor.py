@@ -39,6 +39,31 @@ NOISE_DOMAINS = {
     "punchng.com", "allafrica.com", "marketresearch.com", "gtaic.ai", "resourcewise.com",
     "cseindia.org", "aocs.org", "bobshop.co.za", "journals.co.za", "gatech.edu",
     "camacausticsoda.com", "nandtengitech.com", "africaforinvestors.com",
+    # Redirects, social platforms, retail marketplaces, newsletters
+    "google.com", "threads.com", "amazon.eg", "substack.com",
+    # Trade stats, B2B directories, company registries, profiles & SaaS pages
+    "indexbox.io", "datamyne.com", "pitchbook.com", "verif.com", "f6s.com",
+    "marcopolis.net", "kenresearch.com", "chemical-distributors.com", "exporthub.com",
+    "tradewheel.com", "soopage.com", "cybo.com", "yellow.co.ke", "140online.com",
+    "6000profiles.com", "connectnigeria.com", "factorya.net", "egyptonline.app",
+    "egypttradegate.com", "rwandalinker.com", "kaleta.co", "tradiabusiness.com",
+    "eindiabusiness.com", "textileinfomedia.com", "africacommons.net", "environdec.com",
+    "ajol.info", "grapout.com", "ncd.co.tz", "savycon.com", "sanha.org.za",
+    "ccbc.co.za", "cci-egy.com", "ebrd.com", "sczone.eg", "tips.org.za",
+    "rbidz.co.za", "trykredo.com", "countmechemicals.com", "ong.ng", "worldtradepro.com",
+    "recordsmarine.com", "madeinegyptgate.com", "sjn.com",
+    # News, business media & regulatory sites
+    "theeastafrican.co.ke", "thekenyatimes.com", "eastleighvoice.co.ke", "thecitizen.co.tz",
+    "businessday.ng", "premiumtimesng.com", "thisdaylive.com", "dailytrust.com",
+    "iol.co.za", "dawan.africa", "energy-news-network.com", "hydrocarbonprocessing.com",
+    "industrialinfo.com", "businessfront.com", "egyptoil-gas.com", "ul.com",
+    "dpworld.com", "investtanzania.info",
+    # Machinery OEMs & known cross-border chemical exporters
+    "oilmillplants.com", "oilexpeller.com", "nityaoilexpeller.com", "cookingoilmillmachinery.com",
+    "alfalaval.us", "fycausticsoda.com", "tianshunchemical.com", "iranchemicalmine.com",
+    "aozunchem.com", "drashtichemical.com", "aethonchemicals.com", "rushikainternational.com",
+    "pciplindia.com", "envtekasia.com", "innovawatertreatment.com", "chemtradeasia.com",
+    "atamanchemicals.com", "istaykimya.com", "causticflakes.com", "camachem.com",
 }
 
 KNOWN_EXPORTER_RE = re.compile(
@@ -125,7 +150,10 @@ def is_noise_domain(url: str) -> bool:
     # Block government, academic, NGO/edu, and careers subdomains
     if dom.startswith(("jobs.", "careers.", "repository.", "directory.", "news.", "blog.")):
         return True
-    if any(dom.endswith(tld) for tld in (".gov", ".gov.ng", ".go.tz", ".go.ke", ".gov.za", ".edu", ".edu.ng", ".ac.za", ".ac.tz", ".org")):
+    if any(dom.endswith(tld) for tld in (".gov", ".gov.ng", ".go.tz", ".go.ke", ".gov.za", ".edu", ".edu.ng", ".ac.za", ".ac.tz", ".ac.ke", ".org", ".substack.com", ".4abz.com", ".bitmarte.com")):
+        return True
+    low_url = (url or "").lower()
+    if any(bad in low_url for bad in ("google.com/goto", "/cdn-cgi/", "/elementor-page-", "/403/")):
         return True
     return any(dom == nd or dom.endswith("." + nd) for nd in NOISE_DOMAINS)
 

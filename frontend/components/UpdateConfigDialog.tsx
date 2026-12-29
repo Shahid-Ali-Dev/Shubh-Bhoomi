@@ -180,7 +180,9 @@ export default function UpdateConfigDialog({
     topNCountries === 3 &&
     buyersPerCountry === 3;
 
-  const estimatedBuyers = isDefaultWeightedTen ? 10 : topNCountries * buyersPerCountry;
+  const effectiveCountries =
+    selectionMode === "focus_markets" ? Math.min(topNCountries, 5) : topNCountries;
+  const estimatedBuyers = isDefaultWeightedTen ? 10 : effectiveCountries * buyersPerCountry;
 
   async function handleRun(e: React.FormEvent) {
     e.preventDefault();
@@ -441,7 +443,9 @@ export default function UpdateConfigDialog({
                   className="mt-2.5 w-full accent-[#1B365D]"
                 />
                 <p className="mt-1 text-[11px] text-slate-500">
-                  Up to 20 markets (API supports up to 30)
+                  {selectionMode === "focus_markets"
+                    ? `Focus Markets uses up to 5 core African countries (effective: ${effectiveCountries}). Switch to Global Top N to scan 10+ countries.`
+                    : "Up to 20 markets (API supports up to 30)"}
                 </p>
               </div>
 
