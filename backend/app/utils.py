@@ -312,7 +312,17 @@ def normalize_phone_digits(raw: str, target_country: str = "") -> str:
         else:
             return ""
 
-    if not (9 <= len(digits) <= 15):
+    if not (9 <= len(digits) <= 13):
+        return ""
+    if digits.startswith(("99", "00", "88", "77", "900")):
+        return ""
+    if digits.startswith("27") and len(digits) != 11:
+        return ""
+    if digits.startswith("234") and len(digits) not in (12, 13):
+        return ""
+    if digits.startswith(("255", "254")) and len(digits) != 12:
+        return ""
+    if digits.startswith("91") and len(digits) != 12:
         return ""
     if len(set(digits)) <= 2 or "1234567" in digits or "000000" in digits:
         return ""

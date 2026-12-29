@@ -19,7 +19,7 @@ import {
   Search,
   Send,
   ShieldCheck,
-  Sparkles,
+  Cpu,
   Trash2,
   User,
   X,
@@ -76,7 +76,7 @@ function ToolStepsAccordion({ steps }: { steps: AgentStepTrace[] }) {
       {expanded ? (
         <div className="space-y-1 border-t border-teal-200/60 px-2.5 py-2">
           {steps.map((step, i) => {
-            const meta = TOOL_LABELS[step.tool] || { label: step.tool, icon: Sparkles };
+            const meta = TOOL_LABELS[step.tool] || { label: step.tool, icon: Cpu };
             const Icon = meta.icon;
             return (
               <div key={i} className="flex items-start gap-1.5 text-slate-700">

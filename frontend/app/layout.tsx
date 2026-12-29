@@ -1,6 +1,7 @@
 // frontend/app/layout.tsx
 import type { Metadata } from "next";
 import { Inter } from "next/font/google";
+import V2NavBar from "@/components/V2NavBar";
 import "./globals.css";
 
 const inter = Inter({
@@ -11,9 +12,9 @@ const inter = Inter({
 });
 
 export const metadata: Metadata = {
-  title: "Shubh Bhoomi · Export Market Intelligence",
+  title: "Shubh Bhoomi · Export Market Intelligence v2",
   description:
-    "Automated UN Comtrade market analytics, verified B2B buyer discovery, contact enrichment, and AI recommendations synced with Google Sheets.",
+    "High-throughput B2B export intelligence with Neon PostgreSQL, async scraping, ML lead scoring, UN Comtrade forecasting, and automated Brevo outreach sequences.",
 };
 
 export default function RootLayout({
@@ -24,6 +25,7 @@ export default function RootLayout({
   return (
     <html lang="en" className={inter.variable}>
       <body className="min-h-screen bg-slate-50 font-sans text-slate-900">
+        <V2NavBar />
         {children}
       </body>
     </html>

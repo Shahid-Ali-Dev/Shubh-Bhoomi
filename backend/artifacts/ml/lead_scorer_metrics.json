@@ -1,0 +1,141 @@
+{
+  "status": "trained",
+  "trained_at": "2026-12-29 18:16 UTC",
+  "hs_code_scope": "all",
+  "best_model": "logistic_regression",
+  "cv_folds": 5,
+  "n_samples": 146,
+  "positive_rate": 0.7192,
+  "label_source": "weak_supervision",
+  "human_labels_count": 0,
+  "best_metrics": {
+    "model": "logistic_regression",
+    "roc_auc": 0.9826,
+    "pr_auc": 0.9921,
+    "f1": 0.981,
+    "precision_at_20": 1.0,
+    "brier_score": 0.029
+  },
+  "model_comparison": [
+    {
+      "model": "logistic_regression",
+      "roc_auc": 0.9826,
+      "pr_auc": 0.9921,
+      "f1": 0.981,
+      "precision_at_20": 1.0,
+      "brier_score": 0.029
+    },
+    {
+      "model": "random_forest",
+      "roc_auc": 0.9617,
+      "pr_auc": 0.9625,
+      "f1": 0.981,
+      "precision_at_20": 0.95,
+      "brier_score": 0.0431
+    },
+    {
+      "model": "gradient_boosting",
+      "roc_auc": 0.9587,
+      "pr_auc": 0.9819,
+      "f1": 0.9714,
+      "precision_at_20": 1.0,
+      "brier_score": 0.0404
+    }
+  ],
+  "feature_importances": [
+    {
+      "feature": "foreign_phone_flag",
+      "description": "Foreign phone dial code detected",
+      "importance": 0.2021
+    },
+    {
+      "feature": "phone_matches_country",
+      "description": "Phone dial code matches buyer HQ country",
+      "importance": 0.1487
+    },
+    {
+      "feature": "has_email",
+      "description": "Direct email extracted",
+      "importance": 0.0919
+    },
+    {
+      "feature": "diy_retail_cue",
+      "description": "Small-pack / DIY / retail cues",
+      "importance": 0.0694
+    },
+    {
+      "feature": "email_domain_match",
+      "description": "Email domain matches website domain",
+      "importance": 0.0602
+    },
+    {
+      "feature": "sector_distributor",
+      "description": "Industrial chemical distributor",
+      "importance": 0.0601
+    },
+    {
+      "feature": "bulk_coa_cue",
+      "description": "Bulk/25kg/COA/SDS readiness cues",
+      "importance": 0.0549
+    },
+    {
+      "feature": "has_contact_page",
+      "description": "Dedicated contact page verified",
+      "importance": 0.0445
+    },
+    {
+      "feature": "sector_water_mining",
+      "description": "Water treatment / mining sector",
+      "importance": 0.0399
+    },
+    {
+      "feature": "sector_textile_paper",
+      "description": "Textile / pulp / paper sector",
+      "importance": 0.0287
+    },
+    {
+      "feature": "has_whatsapp",
+      "description": "Direct WhatsApp contact found",
+      "importance": 0.0236
+    },
+    {
+      "feature": "product_match_cue",
+      "description": "Target product mentioned on website",
+      "importance": 0.023
+    }
+  ],
+  "feature_names": [
+    "has_website",
+    "is_verified_http",
+    "is_bot_protected",
+    "is_unreachable",
+    "has_email",
+    "email_mx_valid",
+    "email_mx_invalid",
+    "email_procurement_role",
+    "email_sales_role",
+    "email_free_webmail",
+    "email_domain_match",
+    "has_phone",
+    "has_whatsapp",
+    "has_contact_page",
+    "phone_matches_country",
+    "foreign_phone_flag",
+    "product_match_cue",
+    "bulk_coa_cue",
+    "gum_overlap_cue",
+    "diy_retail_cue",
+    "regional_hq_flag",
+    "third_party_citation",
+    "entity_verified_lei",
+    "sector_distributor",
+    "sector_soap_detergent",
+    "sector_edible_oil",
+    "sector_water_mining",
+    "sector_textile_paper",
+    "country_import_log",
+    "country_india_share",
+    "text_richness_log"
+  ],
+  "honesty_note": "Includes weak-supervision seed labels; collect 40+ human labels via POST /api/buyers/{id}/label to switch to purely human-supervised retraining."
+}

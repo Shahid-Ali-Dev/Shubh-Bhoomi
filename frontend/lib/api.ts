@@ -126,17 +126,29 @@ export async function sendAiChatMessage(payload: {
   history: { role: "user" | "assistant"; content: string }[];
   snapshot_context?: SnapshotResponse | null;
 }): Promise<ChatApiResponse> {
-  const resp = await fetch(`${BACKEND_BASE_URL}/api/chat`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify(payload),
-  });
-  if (!resp.ok) {
-    throw new Error(await parseErrorDetail(resp, "AI Copilot request failed"));
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 65000);
+  try {
+    const resp = await fetch(`${BACKEND_BASE_URL}/api/chat`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+    if (!resp.ok) {
+      throw new Error(await parseErrorDetail(resp, "AI Copilot request failed"));
+    }
+    return (await resp.json()) as ChatApiResponse;
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "AbortError") {
+      throw new Error("Bhoomi AI timed out after 65s — please try again (LLM provider may be busy).");
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
   }
-  return (await resp.json()) as ChatApiResponse;
 }
 
 export async function startResearchJob(

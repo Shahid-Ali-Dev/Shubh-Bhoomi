@@ -145,7 +145,15 @@ def chat_with_ai_agent(req: ChatRequest):
     _ensure_llm_configured()
 
     snapshot = None
-    if is_sheets_configured():
+    try:
+        from app.db.repository import build_db_snapshot_payload
+        from app.db.session import SessionLocal
+        with SessionLocal() as db:
+            snapshot = build_db_snapshot_payload(db, buyer_limit=300)
+    except Exception:
+        snapshot = None
+
+    if snapshot is None and is_sheets_configured():
         try:
             snapshot = read_snapshot_from_sheets(force_fresh=False)
         except Exception:

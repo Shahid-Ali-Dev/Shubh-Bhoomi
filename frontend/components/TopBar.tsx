@@ -55,6 +55,21 @@ export default function TopBar({
   onOpenChat,
   onOpenUpdateDialog,
 }: TopBarProps) {
+  // Format long product strings cleanly for header badges (full text stays in title tooltip)
+  const formatShortProduct = (raw: string): string => {
+    const fallback = "HS 281511 · Caustic Soda";
+    if (!raw) return fallback;
+    const stripped = raw.replace(/\s*\([^)]*\)/g, "").replace(/\s*—\s*/g, " · ").trim();
+    const parts = stripped.split("·").map((p) => p.trim()).filter(Boolean);
+    if (parts.length >= 2) {
+      const shortName = parts[1].split(/\s+/).slice(0, 3).join(" ");
+      return `${parts[0]} · ${shortName}`;
+    }
+    return stripped.length > 26 ? `${stripped.slice(0, 26).trim()}…` : stripped;
+  };
+  const shortProduct = formatShortProduct(activeProduct);
+  const fullProductTitle = activeProduct || "HS 281511 — Solid Caustic Soda Flakes";
+
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const desktopExportRef = useRef<HTMLDivElement | null>(null);
   const mobileExportRef = useRef<HTMLDivElement | null>(null);
@@ -225,10 +240,10 @@ export default function TopBar({
             target="_blank"
             rel="noopener noreferrer"
             title="Open live Google Sheet"
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#0F766E] transition hover:bg-teal-50/70 whitespace-nowrap"
           >
-            <ExternalLink className="h-3.5 w-3.5 text-[#0F766E]" />
-            <span className="hidden xl:inline">Sheet</span>
+            <ExternalLink className="h-3.5 w-3.5 shrink-0" />
+            <span className="hidden sm:inline">Sheet</span>
           </a>
         ) : null}
 
@@ -268,14 +283,14 @@ export default function TopBar({
 
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-2">
-                <h1 className="truncate text-sm font-bold tracking-tight text-slate-900 sm:text-base">
-                  Shubh Bhoomi <span className="hidden font-semibold text-slate-500 sm:inline">Trade Intel</span>
+                <h1 className="shrink-0 text-sm font-bold tracking-tight text-slate-900 sm:text-base whitespace-nowrap">
+                  Shubh Bhoomi <span className="hidden font-semibold text-slate-500 xl:inline">Trade Intel</span>
                 </h1>
                 <span
-                  title={activeProduct || "HS 281511 — Caustic Soda"}
-                  className="hidden max-w-[200px] truncate rounded-full border border-[#0F766E]/25 bg-teal-50 px-2.5 py-0.5 text-[11px] font-medium text-[#0F766E] md:inline-flex"
+                  title={fullProductTitle}
+                  className="hidden shrink-0 rounded-full border border-[#0F766E]/25 bg-teal-50 px-2.5 py-0.5 text-[11px] font-medium text-[#0F766E] whitespace-nowrap md:inline-flex"
                 >
-                  {activeProduct || "HS 281511 — Caustic Soda"}
+                  {shortProduct}
                 </span>
                 <div className="hidden sm:inline-flex">{statusPill}</div>
               </div>
@@ -325,8 +340,11 @@ export default function TopBar({
         {/* Clean Mobile Sub-Bar (< sm) */}
         <div className="mt-2 flex items-center justify-between gap-2 border-t border-slate-100 pt-2 sm:hidden">
           <div className="flex min-w-0 items-center gap-1.5">
-            <span className="truncate rounded-full border border-[#0F766E]/25 bg-teal-50 px-2 py-0.5 text-[10.5px] font-medium text-[#0F766E]">
-              {activeProduct || "HS 281511 — Caustic Soda"}
+            <span
+              title={fullProductTitle}
+              className="truncate rounded-full border border-[#0F766E]/25 bg-teal-50 px-2 py-0.5 text-[10.5px] font-medium text-[#0F766E]"
+            >
+              {shortProduct}
             </span>
             {statusPill}
           </div>

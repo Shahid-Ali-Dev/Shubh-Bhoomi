@@ -1,7 +1,7 @@
 // frontend/components/MarketCards.tsx
 "use client";
 
-import { ExternalLink, Factory, MapPin, Sparkles } from "lucide-react";
+import { Bot, ExternalLink, Factory, MapPin } from "lucide-react";
 import { formatUsdFull } from "@/lib/api";
 import type { MarketRow } from "@/lib/types";
 
@@ -108,7 +108,7 @@ export default function MarketCards({ markets, onAskAiAboutMarket }: MarketCards
                     onClick={() => onAskAiAboutMarket(m)}
                     className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-semibold text-[#0F766E] transition hover:bg-teal-50"
                   >
-                    <Sparkles className="h-3 w-3" />
+                    <Bot className="h-3 w-3" />
                     Ask AI
                   </button>
                 ) : null}

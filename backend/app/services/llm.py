@@ -16,6 +16,7 @@ from app.config import (
     GEMINI_FALLBACK_MODELS,
     GROQ_API_KEY,
     GROQ_FALLBACK_MODELS,
+    LLM_MIN_INTERVAL_SEC,
     MODEL_COOLDOWN_SECONDS,
     USE_GROQ_FIRST,
 )
@@ -24,9 +25,34 @@ from app.utils import strip_json_fences
 
 T = TypeVar("T", bound=BaseModel)
 
-# Thread-safe TTL cooldown instead of permanent model disabling
+# Thread-safe TTL cooldown + gentle rate pacing so free tiers don't burst into 429/503
 _cooldown_lock = threading.Lock()
 _unavailable_until: Dict[str, float] = {}
+_pace_lock = threading.Lock()
+_last_llm_call_ts: float = 0.0
+
+
+def _pace_llm_call() -> None:
+    global _last_llm_call_ts
+    if LLM_MIN_INTERVAL_SEC <= 0:
+        return
+    with _pace_lock:
+        elapsed = time.time() - _last_llm_call_ts
+        if elapsed < LLM_MIN_INTERVAL_SEC:
+            time.sleep(LLM_MIN_INTERVAL_SEC - elapsed)
+        _last_llm_call_ts = time.time()
+
+
+def are_all_llm_models_on_cooldown() -> bool:
+    """Fast O(n) check so pipelines skip LLM immediately when every provider is exhausted."""
+    candidates: List[str] = []
+    if GEMINI_API_KEY:
+        candidates.extend(f"gemini/{m}" for m in GEMINI_FALLBACK_MODELS)
+    if GROQ_API_KEY:
+        candidates.extend(f"groq/{m}" for m in GROQ_FALLBACK_MODELS)
+    if not candidates:
+        return True
+    return all(is_model_on_cooldown(label) for label in candidates)
 
 
 def is_model_on_cooldown(label: str) -> bool:
@@ -43,8 +69,16 @@ def mark_model_cooldown(label: str, seconds: int = MODEL_COOLDOWN_SECONDS) -> No
         _unavailable_until[label] = time.time() + seconds
 
 
-def create_gemini_client() -> Optional[genai.Client]:
-    return genai.Client(api_key=GEMINI_API_KEY) if GEMINI_API_KEY else None
+def create_gemini_client(timeout_ms: int = 22_000) -> Optional[genai.Client]:
+    if not GEMINI_API_KEY:
+        return None
+    try:
+        return genai.Client(
+            api_key=GEMINI_API_KEY,
+            http_options=types.HttpOptions(timeout=timeout_ms),
+        )
+    except Exception:
+        return genai.Client(api_key=GEMINI_API_KEY)
 
 
 def _call_gemini_structured(
@@ -126,6 +160,7 @@ def _run_with_fallback(
             if is_model_on_cooldown(label):
                 continue
             try:
+                _pace_llm_call()
                 log_fn(f"   [LLM] Trying Gemini: {model}...")
                 parsed = _call_gemini_structured(gemini_client, model, prompt, schema_cls)
                 return parsed, label
@@ -151,11 +186,14 @@ def _run_with_fallback(
             if is_model_on_cooldown(label):
                 continue
             try:
+                _pace_llm_call()
                 log_fn(f"   [LLM] Trying Groq: {model}...")
                 parsed = _call_groq_structured(model, prompt, schema_cls, system_role)
                 return parsed, label
             except Exception as e:
-                mark_model_cooldown(label)
+                # Cool down rate-limited / failing Groq model briefly to prevent retry storms
+                cool = 45 if "HTTP 400" in str(e) else MODEL_COOLDOWN_SECONDS
+                mark_model_cooldown(label, seconds=cool)
                 errors_seen.append(f"{label}: {type(e).__name__} ({str(e)[:80]})")
                 log_fn(f"   [FALLBACK] groq/{model} failed -> {str(e)[:90]}")
         return None

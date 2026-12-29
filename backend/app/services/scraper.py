@@ -135,10 +135,17 @@ class SiteContactParser(HTMLParser):
                 return
 
             path_low = urlparse(full_url).path.lower()
-            if any(k in path_low or k in anchor for k in ("contact", "reach-us", "get-in-touch", "enquir", "inquir", "quote", "rfq")):
+            # Guard against false positives like /product-category/infrared-thermometers-non-contact/
+            if any(bad in path_low for bad in ("non-contact", "noncontact", "product-category", "/product/", "/products/", "/blog/", "/news/")):
+                return
+            is_contact_path = bool(re.search(r"(?:^|/|-)(?:contact|reach-us|get-in-touch|enquir|inquir|rfq)(?:$|/|-)", path_low))
+            is_contact_anchor = bool(re.search(r"\b(?:contact(?:\s+us)?|reach\s+us|get\s+in\s+touch|enquir\w*|inquir\w*|request\s+(?:a\s+)?quote|rfq)\b", anchor))
+            if "non-contact" in anchor or "non contact" in anchor:
+                return
+            if is_contact_path or is_contact_anchor:
                 score = 1 if ("contact" in path_low or "contact" in anchor) else 2
                 self.contact_links.append((score, full_url))
-            elif "about" in path_low or "about" in anchor:
+            elif re.search(r"(?:^|/|-)(?:about)(?:$|/|-)", path_low) or "about us" in anchor:
                 self.contact_links.append((3, full_url))
 
     def get_clean_text(self) -> str:

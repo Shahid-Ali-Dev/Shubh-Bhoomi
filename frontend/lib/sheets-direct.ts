@@ -237,7 +237,7 @@ export async function readSnapshotDirectFromSheets(): Promise<SnapshotResponse> 
   }
 
   const qs = new URLSearchParams({ valueRenderOption: "FORMULA" });
-  wanted.forEach((t) => qs.append("ranges", `'${t}'!A1:P150`));
+  wanted.forEach((t) => qs.append("ranges", `'${t}'!A1:P1050`));
 
   const batchResp = await fetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${sheetId}/values:batchGet?${qs.toString()}`,

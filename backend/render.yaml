@@ -9,9 +9,25 @@ services:
     envVars:
       - key: PYTHON_VERSION
         value: "3.13"
+      - key: DATABASE_URL
+        sync: false
       - key: GEMINI_API_KEY
         sync: false
       - key: GROQ_API_KEY
+        sync: false
+      - key: SERPER_API_KEY
+        sync: false
+      - key: BRAVE_SEARCH_API_KEY
+        sync: false
+      - key: SEARCH_PROVIDER_ORDER
+        value: "serper,brave,ddgs"
+      - key: ENABLE_PLAYWRIGHT
+        value: "false"
+      - key: EMAIL_DRY_RUN
+        value: "true"
+      - key: BREVO_API_KEY
+        sync: false
+      - key: BREVO_SENDER_EMAIL
         sync: false
       - key: GOOGLE_SHEET_ID
         sync: false

@@ -21,18 +21,28 @@ export async function GET(req: Request) {
         headers: { "Cache-Control": "no-store" },
       });
     } catch (directErr) {
-      // Fall through to backend proxy only if direct read errors
       console.error("Direct Sheets snapshot read failed:", directErr);
     }
   }
 
-  // Fallback path (ideal for local dev using FastAPI directly)
+  const upstreamUrl = `${BACKEND_BASE_URL}/api/snapshot${fresh ? "?fresh=true" : ""}`;
   try {
-    const upstream = await fetch(
-      `${BACKEND_BASE_URL}/api/snapshot${fresh ? "?fresh=true" : ""}`,
-      { cache: "no-store" }
-    );
-    const body = await upstream.json();
+    const upstream = await fetch(upstreamUrl, { cache: "no-store" });
+    const rawText = await upstream.text();
+    let body: unknown;
+    try {
+      body = JSON.parse(rawText);
+    } catch {
+      body = { detail: rawText || `Upstream returned HTTP ${upstream.status}` };
+    }
+    if (upstream.status === 404) {
+      return NextResponse.json(
+        {
+          detail: `Upstream ${upstreamUrl} returned 404 Not Found. Check that the Shubh Bhoomi v2 backend (not an older process) is running on ${BACKEND_BASE_URL}.`,
+        },
+        { status: 502, headers: { "Cache-Control": "no-store" } }
+      );
+    }
     return NextResponse.json(body, {
       status: upstream.status,
       headers: { "Cache-Control": "no-store" },
@@ -40,7 +50,7 @@ export async function GET(req: Request) {
   } catch (err) {
     const message = err instanceof Error ? err.message : "Backend unreachable";
     return NextResponse.json(
-      { detail: `Could not reach backend snapshot endpoint: ${message}` },
+      { detail: `Could not reach backend at ${upstreamUrl}: ${message}` },
       { status: 502 }
     );
   }

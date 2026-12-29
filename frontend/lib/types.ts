@@ -97,8 +97,12 @@ export interface UpdateRequestPayload {
   selection_mode: "focus_markets" | "global_top_n";
   top_n_countries: number;
   buyers_per_country: number;
+  max_total_buyers?: number | null;
   refresh_markets: boolean;
   refresh_buyers: boolean;
+  verify_mx?: boolean;
+  verify_gleif?: boolean;
+  use_playwright?: boolean;
   generate_insights: boolean;
   sync_sheets: boolean;
 }
@@ -118,10 +122,15 @@ export interface JobStatusResponse {
 
 export interface HealthResponse {
   status: string;
+  version?: string;
+  database?: { connected: boolean; dialect: string; error?: string };
   sheets_configured: boolean;
   gemini_configured: boolean;
   groq_configured: boolean;
   llm_configured?: boolean;
+  playwright_enabled?: boolean;
+  email_provider?: string;
+  email_dry_run?: boolean;
   passcode_required?: boolean;
 }
 

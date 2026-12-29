@@ -1,6 +1,8 @@
 # backend/app/services/agent.py
+import concurrent.futures
 import json
 import re
+import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import requests
@@ -13,7 +15,6 @@ from app.config import (
     GEMINI_FALLBACK_MODELS,
     GROQ_API_KEY,
     GROQ_FALLBACK_MODELS,
-    MODEL_COOLDOWN_SECONDS,
     USE_GROQ_FIRST,
 )
 from app.services.comtrade import (
@@ -41,7 +42,8 @@ from app.utils import (
     prioritize_phones,
 )
 
-MAX_TOOL_ROUNDS = 4
+MAX_TOOL_ROUNDS = 3
+AGENT_LLM_TIMEOUT_SEC = 22.0
 
 # Single source of truth for both Gemini & Groq tool schemas
 AGENT_TOOLS_SPEC = [
@@ -365,11 +367,49 @@ def _execute_tool(name: str, args: Dict[str, Any]) -> Tuple[dict, str, List[str]
     return {"ok": False, "error": f"Unknown tool: {name}"}, f"Unknown tool {name}", []
 
 
-def build_snapshot_context(snapshot: dict) -> str:
+def _select_relevant_buyers(buyers: List[dict], query_text: str, max_items: int = 22) -> List[dict]:
+    """
+    Ranks buyers relevant to the user's message first (e.g. 'Fortel' -> exact match!)
+    so prompts stay ~2-3K tokens even when the database holds 1,000+ leads.
+    """
+    q_low = (query_text or "").lower()
+    q_tokens = {t for t in re.findall(r"[a-z0-9]{3,}", q_low) if t not in {"the", "and", "for", "with", "check", "verify", "website", "live", "email", "phone", "active", "their", "that", "this", "from", "about"}}
+
+    scored: List[Tuple[int, int, dict]] = []
+    for idx, b in enumerate(buyers):
+        name = str(b.get("company_name") or "").lower()
+        country = str(b.get("country") or "").lower()
+        sector = str(b.get("industry_sector") or "").lower()
+        email = str(b.get("email") or "").lower()
+        dom = str(b.get("website_label") or "").lower()
+
+        score = 0
+        if name and len(name) >= 3 and name in q_low:
+            score += 50
+        for tok in q_tokens:
+            if tok in name:
+                score += 18
+            elif tok in dom or tok in email:
+                score += 12
+            elif tok == country:
+                score += 6
+            elif tok in sector:
+                score += 3
+        scored.append((score, -idx, b))
+
+    scored.sort(reverse=True)
+    return [item[2] for item in scored[:max_items]]
+
+
+def build_snapshot_context(snapshot: dict, user_message: str = "") -> str:
+    all_buyers = list(snapshot.get("buyers") or [])
+    selected_buyers = _select_relevant_buyers(all_buyers, user_message, max_items=22)
+
     compact = {
         "active_product": snapshot.get("active_product", ""),
         "last_updated": snapshot.get("last_updated", ""),
-        "sheet_url": snapshot.get("sheet_url", ""),
+        "total_buyers_in_snapshot": len(all_buyers),
+        "buyers_included_note": f"Showing top {len(selected_buyers)} relevant/prioritized buyers out of {len(all_buyers)} total.",
         "kpis": snapshot.get("kpis", {}),
         "markets": [
             {
@@ -378,8 +418,6 @@ def build_snapshot_context(snapshot: dict) -> str:
                 "india_share_pct": m.get("india_share_pct"),
                 "top_suppliers_text": m.get("top_suppliers_text"),
                 "end_use": m.get("end_use"),
-                "market_fit": m.get("market_fit"),
-                "api_endpoint_url": m.get("api_endpoint_url"),
             }
             for m in snapshot.get("markets", [])
         ],
@@ -393,18 +431,15 @@ def build_snapshot_context(snapshot: dict) -> str:
                 "email": b.get("email"),
                 "phone": b.get("phone"),
                 "whatsapp_url": b.get("whatsapp_url"),
-                "contact_page_url": b.get("contact_page_url"),
                 "buyer_fit_notes": b.get("buyer_fit_notes"),
-                "verification_source_url": b.get("verification_source_url"),
                 "verified_at": b.get("verified_at"),
             }
-            for b in snapshot.get("buyers", [])
+            for b in selected_buyers
         ],
-        "sources": snapshot.get("sources", []),
-        "insights": snapshot.get("insights"),
-        "recent_history": (snapshot.get("history") or [])[:5],
+        "insights_summary": (snapshot.get("insights") or {}).get("executive_summary", ""),
     }
-    return json.dumps(compact, ensure_ascii=False, indent=2)
+    # Compact JSON (no indent) dramatically reduces token count & latency
+    return json.dumps(compact, ensure_ascii=False, separators=(",", ":"))
 
 
 def _system_instruction(snapshot_json: str) -> str:
@@ -450,15 +485,26 @@ def _build_groq_tools() -> List[dict]:
     ]
 
 
+def _call_gemini_with_timeout(client: genai.Client, model: str, contents, config):
+    """Hard wall-clock timeout wrapper so a stalled Gemini model fails fast into fallback."""
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        fut = pool.submit(client.models.generate_content, model=model, contents=contents, config=config)
+        try:
+            return fut.result(timeout=AGENT_LLM_TIMEOUT_SEC)
+        except concurrent.futures.TimeoutError as exc:
+            raise TimeoutError(f"{model} timed out after {AGENT_LLM_TIMEOUT_SEC:.0f}s") from exc
+
+
 def _run_gemini_agent(
     client: genai.Client,
     model: str,
     system_prompt: str,
     history: List[dict],
     message: str,
+    log_fn: Callable[[str], None] = print,
 ) -> Tuple[str, List[dict], List[str]]:
     contents: List[types.Content] = []
-    for item in history[-12:]:
+    for item in history[-10:]:
         role = "model" if item["role"] == "assistant" else "user"
         contents.append(types.Content(role=role, parts=[types.Part.from_text(text=item["content"])]))
     contents.append(types.Content(role="user", parts=[types.Part.from_text(text=message)]))
@@ -473,8 +519,9 @@ def _run_gemini_agent(
     tool_steps: List[dict] = []
     sources_used: List[str] = []
 
-    for _ in range(MAX_TOOL_ROUNDS + 1):
-        resp = client.models.generate_content(model=model, contents=contents, config=config)
+    for round_idx in range(MAX_TOOL_ROUNDS + 1):
+        t0 = time.perf_counter()
+        resp = _call_gemini_with_timeout(client, model, contents, config)
         candidate_content = resp.candidates[0].content if resp.candidates else None
         fn_calls = list(resp.function_calls or [])
 
@@ -482,6 +529,7 @@ def _run_gemini_agent(
             reply_text = (resp.text or "").strip()
             if not reply_text:
                 raise ValueError(f"{model} returned empty text.")
+            log_fn(f"   [Agent Chat] {model} replied in {time.perf_counter() - t0:.1f}s (round {round_idx + 1})")
             return reply_text, tool_steps, list(dict.fromkeys(sources_used))
 
         if candidate_content is not None:
@@ -491,6 +539,7 @@ def _run_gemini_agent(
         for fc in fn_calls:
             fn_name = fc.name or ""
             fn_args = dict(fc.args or {})
+            log_fn(f"   [Agent Tool] {fn_name}({json.dumps(fn_args)[:90]})")
             result, summary, srcs = _execute_tool(fn_name, fn_args)
             tool_steps.append({
                 "tool": fn_name,
@@ -588,9 +637,9 @@ def run_agent_chat(
     snapshot: dict,
     log_fn: Callable[[str], None] = print,
 ) -> Tuple[str, str, List[dict], List[str]]:
-    snapshot_json = build_snapshot_context(snapshot)
+    snapshot_json = build_snapshot_context(snapshot, user_message=message)
     system_prompt = _system_instruction(snapshot_json)
-    gemini_client = create_gemini_client()
+    gemini_client = create_gemini_client(timeout_ms=int(AGENT_LLM_TIMEOUT_SEC * 1000))
     errors_seen: List[str] = []
 
     def try_gemini() -> Optional[Tuple[str, str, List[dict], List[str]]]:
@@ -602,8 +651,8 @@ def run_agent_chat(
             if is_model_on_cooldown(label):
                 continue
             try:
-                log_fn(f"[Agent Chat] Trying Gemini: {model}...")
-                reply, steps, srcs = _run_gemini_agent(gemini_client, model, system_prompt, history, message)
+                log_fn(f"[Agent Chat] Trying Gemini: {model} (~{len(snapshot_json)//4} ctx tokens)...")
+                reply, steps, srcs = _run_gemini_agent(gemini_client, model, system_prompt, history, message, log_fn=log_fn)
                 return reply, label, steps, srcs
             except genai_errors.APIError as e:
                 code = getattr(e, "code", None)

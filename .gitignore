@@ -18,6 +18,12 @@ buyers_cache.json
 *_cache.json
 *.xlsx
 *.xls
+*.db
+*.db-wal
+*.db-shm
+*.sqlite*
+*.joblib
+backend/artifacts/ml/*.joblib
 
 # ==============================
 # Python / Backend

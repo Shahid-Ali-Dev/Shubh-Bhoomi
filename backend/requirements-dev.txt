@@ -1,0 +1,13 @@
+# Development, testing & optional ML / browser automation dependencies
+pytest>=8.3.0
+ruff>=0.8.0
+
+# Optional: Headless browser fallback for JS-heavy / bot-protected sites
+# After installing, run: python -m playwright install chromium
+# playwright>=1.49.0
+
+# Optional: ML & Forecasting (Milestone 2)
+# scikit-learn>=1.5.0
+# lightgbm>=4.5.0
+# statsmodels>=0.14.0
+# holidays>=0.60

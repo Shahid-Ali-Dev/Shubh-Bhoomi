@@ -434,13 +434,13 @@ export default function UpdateConfigDialog({
                 <input
                   type="range"
                   min={1}
-                  max={5}
+                  max={20}
                   value={topNCountries}
                   onChange={(e) => setTopNCountries(Number(e.target.value))}
                   className="mt-2.5 w-full accent-[#1B365D]"
                 />
                 <p className="mt-1 text-[11px] text-slate-500">
-                  Limits how many markets are analyzed and written to Sheets
+                  Up to 20 markets (API supports up to 30)
                 </p>
               </div>
 
@@ -454,14 +454,13 @@ export default function UpdateConfigDialog({
                 <input
                   type="range"
                   min={1}
-                  max={5}
+                  max={200}
                   value={buyersPerCountry}
                   onChange={(e) => setBuyersPerCountry(Number(e.target.value))}
                   className="mt-2.5 w-full accent-[#0F766E]"
                 />
                 <p className="mt-1 text-[11px] text-slate-500">
-                  Approx. {estimatedBuyers} buyer entries (~{estimatedSecs}s)
-                  {isDefaultWeightedTen ? " · 4 Nigeria + 3 TZ + 3 SA" : ""}
+                  Approx. {Math.min(1000, estimatedBuyers)} buyers (v2 async pool, capped at 1,000/run)
                 </p>
               </div>
             </div>

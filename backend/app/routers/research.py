@@ -18,7 +18,7 @@ def trigger_research_job(
 ):
     verify_demo_passcode(x_demo_passcode)
     try:
-        job = job_manager.create_job()
+        job = job_manager.create_job(req=req)
     except JobConflictError as e:
         raise HTTPException(status_code=409, detail=str(e))
 

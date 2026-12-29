@@ -1,0 +1,274 @@
+{
+  "status": "ok",
+  "generated_at": "2026-12-29 18:17 UTC",
+  "hs_code_scope": "all",
+  "n_buyers": 146,
+  "n_clusters": 6,
+  "silhouette_score": 0.1267,
+  "clusters": [
+    {
+      "cluster_id": 2,
+      "label": "Bulk \u00b7 Chemical \u00b7 Bulk Coa",
+      "top_keywords": [
+        "bulk",
+        "chemical",
+        "bulk coa",
+        "coa ready",
+        "coa"
+      ],
+      "count": 45,
+      "countries": {
+        "South Africa": 21,
+        "Nigeria": 12,
+        "Tanzania": 12
+      },
+      "sample_companies": [
+        {
+          "id": 87,
+          "company_name": "NuVest Chemicals",
+          "country": "South Africa"
+        },
+        {
+          "id": 4,
+          "company_name": "Istabaraq Industrial Chemicals",
+          "country": "Nigeria"
+        },
+        {
+          "id": 55,
+          "company_name": "Industrial Chemical Supplier in Lagos Nigeria",
+          "country": "Nigeria"
+        },
+        {
+          "id": 5,
+          "company_name": "Lake Zone Chemical Limited",
+          "country": "Tanzania"
+        },
+        {
+          "id": 8,
+          "company_name": "Nwans Chemicals",
+          "country": "South Africa"
+        }
+      ]
+    },
+    {
+      "cluster_id": 0,
+      "label": "Industrial \u00b7 Distributor \u00b7 Buyer",
+      "top_keywords": [
+        "industrial",
+        "distributor",
+        "buyer",
+        "buyer distributor",
+        "industrial buyer"
+      ],
+      "count": 35,
+      "countries": {
+        "South Africa": 13,
+        "Nigeria": 12,
+        "Tanzania": 10
+      },
+      "sample_companies": [
+        {
+          "id": 42,
+          "company_name": "JMV Textiles",
+          "country": "South Africa"
+        },
+        {
+          "id": 54,
+          "company_name": "Liqso Nigeria Limited",
+          "country": "Nigeria"
+        },
+        {
+          "id": 18,
+          "company_name": "KHL Holdings",
+          "country": "Tanzania"
+        },
+        {
+          "id": 7,
+          "company_name": "Coriaum Chemicals and Lab Products",
+          "country": "Tanzania"
+        },
+        {
+          "id": 65,
+          "company_name": "Cormart Nigeria",
+          "country": "Nigeria"
+        }
+      ]
+    },
+    {
+      "cluster_id": 1,
+      "label": "Phone \u00b7 Hq Product \u00b7 Foreign Phone",
+      "top_keywords": [
+        "phone",
+        "hq product",
+        "foreign phone",
+        "foreign",
+        "verify hq"
+      ],
+      "count": 22,
+      "countries": {
+        "South Africa": 11,
+        "Nigeria": 6,
+        "Tanzania": 5
+      },
+      "sample_companies": [
+        {
+          "id": 19,
+          "company_name": "Kiki's Industrial Chemicals Ltd",
+          "country": "Tanzania"
+        },
+        {
+          "id": 20,
+          "company_name": "Fortune Emirates",
+          "country": "Tanzania"
+        },
+        {
+          "id": 63,
+          "company_name": "Imporqu\u00edmica Nigeria",
+          "country": "Nigeria"
+        },
+        {
+          "id": 75,
+          "company_name": "Globex Venture",
+          "country": "Tanzania"
+        },
+        {
+          "id": 94,
+          "company_name": "Ochnology Solution Private Limited",
+          "country": "South Africa"
+        }
+      ]
+    },
+    {
+      "cluster_id": 4,
+      "label": "Soap \u00b7 Detergent \u00b7 Soap Detergent",
+      "top_keywords": [
+        "soap",
+        "detergent",
+        "soap detergent",
+        "manufacturer",
+        "detergent manufacturer"
+      ],
+      "count": 18,
+      "countries": {
+        "Nigeria": 10,
+        "Tanzania": 4,
+        "South Africa": 4
+      },
+      "sample_companies": [
+        {
+          "id": 1,
+          "company_name": "SAR Nigeria Limited \u2013 SAR Nigeria Limited",
+          "country": "Nigeria"
+        },
+        {
+          "id": 2,
+          "company_name": "Roychem Industries Limited",
+          "country": "Nigeria"
+        },
+        {
+          "id": 13,
+          "company_name": "Kenrom Chemicals Tanzania",
+          "country": "Tanzania"
+        },
+        {
+          "id": 40,
+          "company_name": "Richbay Chemicals",
+          "country": "South Africa"
+        },
+        {
+          "id": 49,
+          "company_name": "25kg Sodium Hydroxide Caustic Soda Flakes (99%)",
+          "country": "South Africa"
+        }
+      ]
+    },
+    {
+      "cluster_id": 5,
+      "label": "Water Treatment \u00b7 Water \u00b7 Treatment",
+      "top_keywords": [
+        "water treatment",
+        "water",
+        "treatment",
+        "mining",
+        "treatment mining"
+      ],
+      "count": 16,
+      "countries": {
+        "Tanzania": 7,
+        "South Africa": 7,
+        "Nigeria": 2
+      },
+      "sample_companies": [
+        {
+          "id": 14,
+          "company_name": "Caribou First Ltd",
+          "country": "Tanzania"
+        },
+        {
+          "id": 3,
+          "company_name": "Mbatech Global Investment Limited",
+          "country": "Nigeria"
+        },
+        {
+          "id": 10,
+          "company_name": "Tri-Chem Trading",
+          "country": "South Africa"
+        },
+        {
+          "id": 15,
+          "company_name": "New Rainbow Africa Limited",
+          "country": "Tanzania"
+        },
+        {
+          "id": 25,
+          "company_name": "Marlyn Chemicals",
+          "country": "South Africa"
+        }
+      ]
+    },
+    {
+      "cluster_id": 3,
+      "label": "Oil \u00b7 Edible Oil \u00b7 Edible",
+      "top_keywords": [
+        "oil",
+        "edible oil",
+        "edible",
+        "refinery",
+        "oil refinery"
+      ],
+      "count": 10,
+      "countries": {
+        "Tanzania": 4,
+        "Nigeria": 4,
+        "South Africa": 2
+      },
+      "sample_companies": [
+        {
+          "id": 16,
+          "company_name": "Tamasha Oil",
+          "country": "Tanzania"
+        },
+        {
+          "id": 17,
+          "company_name": "Alhilad Oil",
+          "country": "Tanzania"
+        },
+        {
+          "id": 6,
+          "company_name": "METL (Mohammed Enterprises Tanzania Limited) - East Coast Oils and Fats",
+          "country": "Tanzania"
+        },
+        {
+          "id": 36,
+          "company_name": "Africa Sunoil",
+          "country": "South Africa"
+        },
+        {
+          "id": 46,
+          "company_name": "Amanah Oil",
+          "country": "South Africa"
+        }
+      ]
+    }
+  ]
+}

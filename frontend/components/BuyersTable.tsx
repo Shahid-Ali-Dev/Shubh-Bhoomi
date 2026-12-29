@@ -14,7 +14,7 @@ import {
   Phone,
   Search,
   ShieldCheck,
-  Sparkles,
+  Bot,
 } from "lucide-react";
 import { downloadBuyersCsv, triggerBlobDownload } from "@/lib/downloads";
 import type { BuyerRow } from "@/lib/types";
@@ -30,6 +30,18 @@ type CrmStage = "New" | "Contacted" | "Quoted" | "Sample Sent";
 
 const CRM_STAGES: CrmStage[] = ["New", "Contacted", "Quoted", "Sample Sent"];
 const CRM_STORAGE_KEY = "sb_buyer_crm_stages";
+const PAGE_SIZE_STORAGE_KEY = "sb_dashboard_page_size";
+const PAGE_SIZE_OPTIONS = [25, 50, 100] as const;
+
+function loadPageSize(): number {
+  if (typeof window === "undefined") return 50;
+  try {
+    const raw = Number(window.localStorage.getItem(PAGE_SIZE_STORAGE_KEY));
+    return PAGE_SIZE_OPTIONS.includes(raw as (typeof PAGE_SIZE_OPTIONS)[number]) ? raw : 50;
+  } catch {
+    return 50;
+  }
+}
 
 function loadCrmStages(): Record<string, CrmStage> {
   if (typeof window === "undefined") return {};
@@ -100,6 +112,21 @@ export default function BuyersTable({ buyers, onNotify, onVerifyWithAi }: Buyers
   const [sortAsc, setSortAsc] = useState(true);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [crmStages, setCrmStages] = useState<Record<string, CrmStage>>(() => loadCrmStages());
+  const [pageSize, setPageSize] = useState<number>(() => loadPageSize());
+  const [currentPage, setCurrentPage] = useState(1);
+
+  const changePageSize = (nextSize: number) => {
+    const clamped = PAGE_SIZE_OPTIONS.includes(nextSize as (typeof PAGE_SIZE_OPTIONS)[number])
+      ? nextSize
+      : 50;
+    setPageSize(clamped);
+    setCurrentPage(1);
+    try {
+      window.localStorage.setItem(PAGE_SIZE_STORAGE_KEY, String(clamped));
+    } catch {
+      // Ignore storage errors
+    }
+  };
 
   const updateCrmStage = (companyName: string, stage: CrmStage) => {
     setCrmStages((prev) => {
@@ -153,7 +180,16 @@ export default function BuyersTable({ buyers, onNotify, onVerifyWithAi }: Buyers
     });
   }, [buyers, query, countryFilter, onlyDirectContact, onlyWhatsapp, onlyVerified, sortField, sortAsc]);
 
+  const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
+  const safePage = Math.min(currentPage, totalPages);
+  const startIdx = (safePage - 1) * pageSize;
+  const paginated = useMemo(
+    () => filtered.slice(startIdx, startIdx + pageSize),
+    [filtered, startIdx, pageSize]
+  );
+
   const toggleSort = (field: SortField) => {
+    setCurrentPage(1);
     if (sortField === field) {
       setSortAsc((prev) => !prev);
     } else {
@@ -200,6 +236,7 @@ export default function BuyersTable({ buyers, onNotify, onVerifyWithAi }: Buyers
     setOnlyDirectContact(false);
     setOnlyWhatsapp(false);
     setOnlyVerified(false);
+    setCurrentPage(1);
   };
 
   async function copyText(text: string, key: string, toastMsg: string) {
@@ -244,7 +281,10 @@ export default function BuyersTable({ buyers, onNotify, onVerifyWithAi }: Buyers
             <input
               type="text"
               value={query}
-              onChange={(e) => setQuery(e.target.value)}
+              onChange={(e) => {
+                setQuery(e.target.value);
+                setCurrentPage(1);
+              }}
               placeholder="Search company, sector..."
               className="w-full rounded-lg border border-slate-200 bg-slate-50 py-1.5 pr-3 pl-8 text-xs text-slate-800 placeholder:text-slate-400 focus:border-[#1B365D] focus:bg-white focus:outline-none sm:w-52"
             />
@@ -301,7 +341,10 @@ export default function BuyersTable({ buyers, onNotify, onVerifyWithAi }: Buyers
             <>
               <button
                 type="button"
-                onClick={() => setCountryFilter("ALL")}
+                onClick={() => {
+                  setCountryFilter("ALL");
+                  setCurrentPage(1);
+                }}
                 className={`rounded-full px-3 py-1 text-xs font-medium transition ${
                   countryFilter === "ALL"
                     ? "bg-[#1B365D] text-white"
@@ -316,7 +359,10 @@ export default function BuyersTable({ buyers, onNotify, onVerifyWithAi }: Buyers
                   <button
                     key={c}
                     type="button"
-                    onClick={() => setCountryFilter(c)}
+                    onClick={() => {
+                      setCountryFilter(c);
+                      setCurrentPage(1);
+                    }}
                     className={`rounded-full px-3 py-1 text-xs font-medium transition ${
                       countryFilter === c
                         ? "bg-[#1B365D] text-white"
@@ -333,9 +379,9 @@ export default function BuyersTable({ buyers, onNotify, onVerifyWithAi }: Buyers
 
         <div className="flex flex-wrap items-center gap-1.5">
           {[
-            { label: "Direct Contact", active: onlyDirectContact, toggle: () => setOnlyDirectContact((v) => !v) },
-            { label: "WhatsApp", active: onlyWhatsapp, toggle: () => setOnlyWhatsapp((v) => !v) },
-            { label: "HTTP 200 Verified", active: onlyVerified, toggle: () => setOnlyVerified((v) => !v) },
+            { label: "Direct Contact", active: onlyDirectContact, toggle: () => { setOnlyDirectContact((v) => !v); setCurrentPage(1); } },
+            { label: "WhatsApp", active: onlyWhatsapp, toggle: () => { setOnlyWhatsapp((v) => !v); setCurrentPage(1); } },
+            { label: "HTTP 200 Verified", active: onlyVerified, toggle: () => { setOnlyVerified((v) => !v); setCurrentPage(1); } },
           ].map((pill) => (
             <button
               key={pill.label}
@@ -364,7 +410,7 @@ export default function BuyersTable({ buyers, onNotify, onVerifyWithAi }: Buyers
 
       {/* Mobile Card List (< md) */}
       <div className="divide-y divide-slate-100 md:hidden">
-        {filtered.map((b, idx) => {
+        {paginated.map((b, idx) => {
           const tags = b.buyer_fit_notes
             ? b.buyer_fit_notes.split("|").map((t) => t.trim()).filter(Boolean)
             : [];
@@ -478,7 +524,7 @@ export default function BuyersTable({ buyers, onNotify, onVerifyWithAi }: Buyers
                     onClick={() => onVerifyWithAi(b)}
                     className="inline-flex items-center gap-1 rounded-lg border border-teal-200 bg-teal-50 px-2.5 py-1.5 text-[11px] font-semibold text-[#0F766E]"
                   >
-                    <Sparkles className="h-3 w-3" />
+                    <Bot className="h-3 w-3" />
                     Verify / Ask AI
                   </button>
                 ) : null}
@@ -552,7 +598,7 @@ export default function BuyersTable({ buyers, onNotify, onVerifyWithAi }: Buyers
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
-            {filtered.map((b, idx) => {
+            {paginated.map((b, idx) => {
               const tags = b.buyer_fit_notes
                 ? b.buyer_fit_notes.split("|").map((t) => t.trim()).filter(Boolean)
                 : [];
@@ -722,7 +768,7 @@ export default function BuyersTable({ buyers, onNotify, onVerifyWithAi }: Buyers
                           onClick={() => onVerifyWithAi(b)}
                           className="inline-flex items-center gap-1 rounded-md border border-teal-200 bg-teal-50/70 px-2 py-0.5 text-[10.5px] font-semibold text-[#0F766E] transition hover:bg-teal-100"
                         >
-                          <Sparkles className="h-2.5 w-2.5" />
+                          <Bot className="h-2.5 w-2.5" />
                           Verify / Ask AI
                         </button>
                       ) : null}
@@ -750,6 +796,54 @@ export default function BuyersTable({ buyers, onNotify, onVerifyWithAi }: Buyers
           </tbody>
         </table>
       </div>
+
+      {/* Pagination Footer (caps DOM rows at 100 & persists preference in localStorage) */}
+      {filtered.length > 0 ? (
+        <div className="flex flex-col items-center justify-between gap-3 border-t border-slate-200 bg-slate-50/50 px-4 py-3 text-xs text-slate-600 sm:flex-row sm:px-5">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="tabular-nums">
+              Showing <strong className="text-slate-900">{startIdx + 1}–{Math.min(startIdx + pageSize, filtered.length)}</strong> of{" "}
+              <strong className="text-slate-900">{filtered.length}</strong>
+            </span>
+            <label className="ml-1 inline-flex items-center gap-1.5 text-[11px] text-slate-500">
+              <span>Per page:</span>
+              <select
+                aria-label="Rows per page"
+                value={pageSize}
+                onChange={(e) => changePageSize(Number(e.target.value))}
+                className="rounded-md border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-700 focus:border-[#1B365D] focus:outline-none"
+              >
+                {PAGE_SIZE_OPTIONS.map((sz) => (
+                  <option key={sz} value={sz}>
+                    {sz}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={safePage <= 1}
+              onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+              className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-100 disabled:opacity-40"
+            >
+              Prev
+            </button>
+            <span className="min-w-[82px] text-center text-xs font-medium text-slate-700 tabular-nums">
+              Page {safePage} / {totalPages}
+            </span>
+            <button
+              type="button"
+              disabled={safePage >= totalPages}
+              onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+              className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-100 disabled:opacity-40"
+            >
+              Next
+            </button>
+          </div>
+        </div>
+      ) : null}
     </section>
   );
 }

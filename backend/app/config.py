@@ -67,6 +67,71 @@ raw_origins = os.getenv("CORS_ORIGINS") or "http://localhost:3000,http://127.0.0
 CORS_ORIGINS = [o.strip().rstrip("/") for o in raw_origins.split(",") if o.strip()]
 
 # ==========================================
+# V2 DATABASE (NEON POSTGRES + SQLITE FALLBACK)
+# ==========================================
+def _normalize_database_url(raw_url: str) -> str:
+    url = (raw_url or "").strip()
+    if not url:
+        return f"sqlite:///{(DATA_DIR / 'shubh_bhoomi.db').as_posix()}"
+    if url.startswith("postgres://"):
+        url = "postgresql://" + url[len("postgres://"):]
+    # Prefer psycopg3 if installed, otherwise psycopg2
+    if url.startswith("postgresql://"):
+        try:
+            import psycopg  # noqa: F401
+            return "postgresql+psycopg://" + url[len("postgresql://"):]
+        except ImportError:
+            return "postgresql+psycopg2://" + url[len("postgresql://"):]
+    return url
+
+
+DATABASE_URL = _normalize_database_url(os.getenv("DATABASE_URL") or "")
+IS_POSTGRES = DATABASE_URL.startswith("postgresql")
+
+# ==========================================
+# V2 SEARCH PROVIDERS (SERPER / BRAVE / DDGS)
+# ==========================================
+SERPER_API_KEY = (os.getenv("SERPER_API_KEY") or "").strip()
+BRAVE_SEARCH_API_KEY = (os.getenv("BRAVE_SEARCH_API_KEY") or "").strip()
+SEARCH_PROVIDER_ORDER = [
+    p.strip().lower()
+    for p in (os.getenv("SEARCH_PROVIDER_ORDER") or "serper,brave,ddgs").split(",")
+    if p.strip()
+]
+
+# ==========================================
+# V2 HIGH-THROUGHPUT SCRAPER & VERIFICATION
+# ==========================================
+SCRAPER_MAX_CONCURRENCY = int(os.getenv("SCRAPER_MAX_CONCURRENCY") or "25")
+SCRAPER_PER_DOMAIN_LIMIT = int(os.getenv("SCRAPER_PER_DOMAIN_LIMIT") or "2")
+SCRAPER_CONNECT_TIMEOUT = float(os.getenv("SCRAPER_CONNECT_TIMEOUT") or "4.0")
+SCRAPER_READ_TIMEOUT = float(os.getenv("SCRAPER_READ_TIMEOUT") or "7.0")
+# Smooth LLM pacing to avoid free-tier Gemini 503 & Groq 429 bursts
+LLM_MAX_CONCURRENCY = int(os.getenv("LLM_MAX_CONCURRENCY") or "1")
+LLM_MIN_INTERVAL_SEC = float(os.getenv("LLM_MIN_INTERVAL_SEC") or "1.5")
+LLM_MAX_EXTRACTION_CALLS_PER_COUNTRY = int(os.getenv("LLM_MAX_EXTRACTION_CALLS_PER_COUNTRY") or "2")
+GLEIF_VERIFY_ENABLED = (os.getenv("GLEIF_VERIFY_ENABLED") or "true").strip().lower() == "true"
+ENABLE_PLAYWRIGHT = (os.getenv("ENABLE_PLAYWRIGHT") or "false").strip().lower() == "true"
+PLAYWRIGHT_MAX_CONCURRENCY = int(os.getenv("PLAYWRIGHT_MAX_CONCURRENCY") or "2")
+SHEETS_MAX_BUYER_ROWS = int(os.getenv("SHEETS_MAX_BUYER_ROWS") or "1000")
+
+# ==========================================
+# V2 EMAIL OUTREACH (BREVO + DRY RUN DEFAULT)
+# ==========================================
+EMAIL_DRY_RUN = (os.getenv("EMAIL_DRY_RUN") or "true").strip().lower() == "true"
+BREVO_API_KEY = (os.getenv("BREVO_API_KEY") or "").strip()
+BREVO_SENDER_EMAIL = (os.getenv("BREVO_SENDER_EMAIL") or "").strip()
+BREVO_SENDER_NAME = (os.getenv("BREVO_SENDER_NAME") or "Shubh Bhoomi Exports").strip()
+BREVO_WEBHOOK_SECRET = (os.getenv("BREVO_WEBHOOK_SECRET") or "").strip()
+
+# ==========================================
+# V2 PIPELINE LIMITS
+# ==========================================
+MAX_COUNTRIES_PER_RUN = 30
+MAX_BUYERS_PER_COUNTRY = 200
+MAX_BUYERS_PER_RUN = 1000
+
+# ==========================================
 # DOMAIN / HS CODE PRESETS
 # ==========================================
 HS_PRESETS: Dict[str, dict] = {
@@ -259,6 +324,12 @@ DIRECTORY_DOMAINS = {
     "yellowpages", "businesslist", "rocketreach.co", "apollo.io", "crunchbase.com",
     "oec.world", "worldbank.org", "un.org", "scribd.com", "issuu.com", "takealot.com",
     "jiji.ng", "jiji.com", "jiji.co.tz", "olx.com", "gumtree.co.za",
+    "africa-business.com", "tradeford.com", "trademo.com", "trendeconomy.com",
+    "tradekey.com", "ec21.com", "goafricaonline.com", "ngcontacts.com", "yellow.co.tz",
+    "info-clipper.com", "beauty-africa.com", "makeyourmove.co.tz", "pulpandpaper-technology.com",
+    "punchng.com", "allafrica.com", "marketresearch.com", "gtaic.ai", "resourcewise.com",
+    "cseindia.org", "aocs.org", "bobshop.co.za", "journals.co.za", "gatech.edu",
+    "camacausticsoda.com", "nandtengitech.com",
 }
 
 CLASSIFIED_DOMAINS = {
@@ -274,6 +345,8 @@ IGNORED_EMAIL_PARTS = (
     "example.", "sentry.", "wixpress.", "volza.", "indiamart.", "tradeindia.",
     "noreply@", "no-reply@", "donotreply@", "support@google", "privacy@",
     "username@", "yourname@", "name@company", "email@domain", "test@",
+    "@company.com", "@yourdomain", "@domain.com", "@email.com", "musa@company",
+    "sample@xyz", "@xyz.com", "eg.sample@",
     "cloudflare", ".png", ".jpg", ".jpeg", ".webp", ".svg", ".gif", ".js", ".css",
 )
 

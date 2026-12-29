@@ -55,11 +55,20 @@ class UpdateRequest(BaseModel):
     hs_code: str = Field(default="281511", description="4-to-6 digit HS code (e.g., 281511, 2840, 130120).")
     product_name: str = Field(default="", description="Optional custom commodity name when using a non-preset HS code.")
     period: str = Field(default="2024", pattern=r"^\d{4}$")
+    periods: Optional[List[str]] = Field(
+        default=None,
+        description="Optional list of 4-digit years for multi-year UN Comtrade time-series ingestion (e.g., ['2021','2022','2023','2024']).",
+    )
     selection_mode: Literal["focus_markets", "global_top_n"] = "focus_markets"
-    top_n_countries: int = Field(default=3, ge=1, le=5)
-    buyers_per_country: int = Field(default=3, ge=1, le=5)
+    top_n_countries: int = Field(default=3, ge=1, le=30)
+    buyers_per_country: int = Field(default=3, ge=1, le=200)
+    max_total_buyers: Optional[int] = Field(default=None, ge=1, le=1000)
     refresh_markets: bool = False
     refresh_buyers: bool = True
+    verify_mx: bool = True
+    verify_gleif: bool = False
+    use_playwright: bool = False
+    check_robots: bool = True
     generate_insights: bool = True
     sync_sheets: bool = True
 
@@ -70,6 +79,11 @@ class UpdateRequest(BaseModel):
         if not code.isdigit() or not (4 <= len(code) <= 6):
             raise ValueError("hs_code must be a 4-to-6 digit numeric string (e.g., 281511 or 2840).")
         return code
+
+
+class BuyerLabelRequest(BaseModel):
+    label: Optional[Literal["qualified", "disqualified", "duplicate"]] = None
+    note: str = Field(default="", max_length=400)
 
 
 class JobStatus(BaseModel):

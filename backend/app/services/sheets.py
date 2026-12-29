@@ -329,6 +329,8 @@ def apply_google_sheets_formatting(sh: gspread.Spreadsheet, tab_meta: List[Tuple
             })
 
             if col_name in link_cols and data_rows:
+                # Column-range styling (1 API request per column instead of 1 per cell!)
+                # Prevents Google Sheets API payload/rate limits at 1,000+ rows.
                 requests_batch.append({
                     "repeatCell": {
                         "range": {
@@ -338,32 +340,18 @@ def apply_google_sheets_formatting(sh: gspread.Spreadsheet, tab_meta: List[Tuple
                             "startColumnIndex": c_idx,
                             "endColumnIndex": c_idx + 1,
                         },
-                        "cell": {"userEnteredFormat": {"wrapStrategy": "CLIP"}},
-                        "fields": "userEnteredFormat.wrapStrategy",
+                        "cell": {
+                            "userEnteredFormat": {
+                                "wrapStrategy": "CLIP",
+                                "textFormat": {
+                                    "foregroundColor": link_blue,
+                                    "underline": True,
+                                },
+                            }
+                        },
+                        "fields": "userEnteredFormat(wrapStrategy,textFormat(foregroundColor,underline))",
                     }
                 })
-                for r_offset, val in enumerate(df[col_name].tolist()):
-                    if _is_link_cell_populated(val, col_name):
-                        requests_batch.append({
-                            "repeatCell": {
-                                "range": {
-                                    "sheetId": sid,
-                                    "startRowIndex": 1 + r_offset,
-                                    "endRowIndex": 2 + r_offset,
-                                    "startColumnIndex": c_idx,
-                                    "endColumnIndex": c_idx + 1,
-                                },
-                                "cell": {
-                                    "userEnteredFormat": {
-                                        "textFormat": {
-                                            "foregroundColor": link_blue,
-                                            "underline": True,
-                                        }
-                                    }
-                                },
-                                "fields": "userEnteredFormat.textFormat(foregroundColor,underline)",
-                            }
-                        })
 
             if col_name in ("2024 Total Import Value (USD)", "Total Import USD"):
                 requests_batch.append({
@@ -450,10 +438,14 @@ def _write_tab_values(
         ws = sh.worksheet(tab_name)
         ws.clear()
     except gspread.WorksheetNotFound:
-        ws = sh.add_worksheet(title=tab_name, rows=120, cols=16)
+        ws = sh.add_worksheet(title=tab_name, rows=max(120, len(df) + 20), cols=16)
 
     if df.empty:
         return None
+
+    needed_rows = len(df) + 10
+    if ws.row_count < needed_rows:
+        ws.resize(rows=needed_rows, cols=max(ws.col_count, len(df.columns) + 2))
 
     cols = df.columns.tolist()
     rows = [cols]
@@ -466,7 +458,11 @@ def _write_tab_values(
         total_row[2] = "Combined addressable imports across target markets"
         rows.append(total_row)
 
-    ws.update(range_name="A1", values=rows, value_input_option="USER_ENTERED")
+    # Chunk writes so 1,000+ rows never hit Google Sheets payload limits
+    chunk_size = 250
+    for start in range(0, len(rows), chunk_size):
+        chunk = rows[start : start + chunk_size]
+        ws.update(range_name=f"A{start + 1}", values=chunk, value_input_option="USER_ENTERED")
     return (ws, df, widths, tab_hex, has_total)
 
 
@@ -508,7 +504,7 @@ def sync_all_to_sheets(
 
     tab_configs = [
         (TAB_MARKETS, df_markets, [130, 185, 310, 260, 320, 165], "1B365D", True),
-        (TAB_BUYERS, df_buyers, [215, 105, 210, 175, 165, 215, 165, 155, 115, 245, 215, 150], "0F766E", False),
+        (TAB_BUYERS, df_buyers.head(1000) if len(df_buyers) > 1000 else df_buyers, [215, 105, 210, 175, 165, 215, 165, 155, 115, 245, 215, 150], "0F766E", False),
         (TAB_SOURCES, df_sources, [240, 290, 190, 420], "475569", False),
     ]
     if df_insights is not None and not df_insights.empty:
@@ -608,7 +604,7 @@ def read_snapshot_from_sheets(force_fresh: bool = False) -> dict:
         }
 
     resp = sh.values_batch_get(
-        ranges=[f"'{t}'!A1:P150" for t in wanted_tabs],
+        ranges=[f"'{t}'!A1:P1050" for t in wanted_tabs],
         params={"valueRenderOption": "FORMULA"},
     )
     by_tab: Dict[str, List[List]] = {}

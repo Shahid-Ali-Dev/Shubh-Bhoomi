@@ -102,10 +102,15 @@ export default function DashboardClient() {
   const checkBackendHealth = useCallback(async () => {
     setBackendStatus("checking");
     const health = await pingBackendHealth(75000);
-    if (health?.status === "ok") {
+    if (health && (health.status === "ok" || health.status === "degraded")) {
       setBackendStatus("ready");
       if (typeof health.passcode_required === "boolean") {
         setPasscodeRequired(health.passcode_required);
+      }
+      if (health.status === "degraded") {
+        setError(
+          `Backend API is online, but database connection reported an issue: ${health.database?.error || "check DATABASE_URL in backend/.env"}.`
+        );
       }
     } else {
       setBackendStatus("sleeping");
@@ -153,10 +158,15 @@ export default function DashboardClient() {
 
     pingBackendHealth(75000).then((health) => {
       if (!active) return;
-      if (health?.status === "ok") {
+      if (health && (health.status === "ok" || health.status === "degraded")) {
         setBackendStatus("ready");
         if (typeof health.passcode_required === "boolean") {
           setPasscodeRequired(health.passcode_required);
+        }
+        if (health.status === "degraded") {
+          setError(
+            `Backend API is online, but database connection reported an issue: ${health.database?.error || "check DATABASE_URL in backend/.env"}.`
+          );
         }
       } else {
         setBackendStatus("sleeping");
