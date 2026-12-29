@@ -23,7 +23,7 @@ import type { BackendStatus, SnapshotResponse } from "@/lib/types";
 import { type NavSummaryCounts, fetchNavSummary } from "@/lib/v2-api";
 import CommandPalette from "./CommandPalette";
 import { ToastProvider, useToast } from "./ToastProvider";
-import { useBodyScrollLock } from "./useBodyScrollLock";
+import { forceClearBodyScrollLocks, useBodyScrollLock } from "./useBodyScrollLock";
 
 const ALL_NAV = [
   { href: "/", label: "Overview", shortLabel: "Home", icon: LayoutDashboard },
@@ -69,6 +69,11 @@ function ShellInner({ children }: { children: React.ReactNode }) {
     const h = await pingBackendHealth(35000);
     setBackendStatus(h && (h.status === "ok" || h.status === "degraded") ? "ready" : "sleeping");
   }, []);
+
+  // Safety net: clear any stale body scroll lock whenever the user switches routes
+  useEffect(() => {
+    forceClearBodyScrollLocks();
+  }, [pathname]);
 
   useEffect(() => {
     const t = window.setTimeout(() => void loadCounts(), 0);

@@ -3,42 +3,51 @@
 
 import { useEffect } from "react";
 
-let lockCount = 0;
-let savedOverflow = "";
-let savedPaddingRight = "";
-let savedTouchAction = "";
+// Token-based lock registry (immune to React StrictMode double-mount & out-of-order unmounts)
+const activeLocks = new Set<symbol>();
+
+function applyLockState() {
+  if (typeof document === "undefined") return;
+  const { body, documentElement } = document;
+
+  if (activeLocks.size > 0) {
+    const scrollbarWidth = window.innerWidth - documentElement.clientWidth;
+    body.style.overflow = "hidden";
+    if (scrollbarWidth > 0) {
+      body.style.paddingRight = `${scrollbarWidth}px`;
+    }
+    // Always clear any legacy touch-action lock that could stall trackpad/touch scrolling
+    body.style.removeProperty("touch-action");
+    body.setAttribute("data-scroll-locked", "true");
+  } else {
+    body.style.removeProperty("overflow");
+    body.style.removeProperty("padding-right");
+    body.style.removeProperty("touch-action");
+    body.removeAttribute("data-scroll-locked");
+  }
+}
+
+/** Emergency reset called on route changes so a stale overlay can never freeze scrolling. */
+export function forceClearBodyScrollLocks() {
+  activeLocks.clear();
+  applyLockState();
+}
 
 /**
- * Reference-counted body scroll lock for modals, drawers & bottom sheets.
- * Safe for nested overlays and compensates for scrollbar width to prevent layout shift.
+ * Token-safe body scroll lock for modals, drawers & bottom sheets.
+ * Never captures "hidden" as a saved style and always cleans up inline styles on unlock.
  */
 export function useBodyScrollLock(locked: boolean) {
   useEffect(() => {
     if (!locked || typeof document === "undefined") return;
 
-    if (lockCount === 0) {
-      const { body, documentElement } = document;
-      savedOverflow = body.style.overflow;
-      savedPaddingRight = body.style.paddingRight;
-      savedTouchAction = body.style.touchAction;
-
-      const scrollbarWidth = window.innerWidth - documentElement.clientWidth;
-      body.style.overflow = "hidden";
-      body.style.touchAction = "none";
-      if (scrollbarWidth > 0) {
-        body.style.paddingRight = `${scrollbarWidth}px`;
-      }
-    }
-    lockCount += 1;
+    const token = Symbol("scroll-lock");
+    activeLocks.add(token);
+    applyLockState();
 
     return () => {
-      lockCount = Math.max(0, lockCount - 1);
-      if (lockCount === 0) {
-        const { body } = document;
-        body.style.overflow = savedOverflow;
-        body.style.paddingRight = savedPaddingRight;
-        body.style.touchAction = savedTouchAction;
-      }
+      activeLocks.delete(token);
+      applyLockState();
     };
   }, [locked]);
 }
