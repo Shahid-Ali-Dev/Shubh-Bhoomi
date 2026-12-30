@@ -1,8 +1,10 @@
 # backend/app/routers/outreach.py
 import hmac
 import json
+import secrets
 from datetime import datetime, timezone
 from typing import List, Optional
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse
@@ -10,8 +12,14 @@ from pydantic import BaseModel, Field
 from sqlalchemy import desc, func, or_, select
 from sqlalchemy.orm import Session, selectinload
 
-from app.config import BREVO_WEBHOOK_SECRET, EMAIL_DRY_RUN
-from app.db.models import Buyer
+from app.config import (
+    BREVO_API_KEY,
+    BREVO_SENDER_NAME,
+    BREVO_WEBHOOK_SECRET,
+    DEMO_RUN_PASSCODE,
+    EMAIL_DRY_RUN,
+)
+from app.db.models import Buyer, MarketTimeseries
 from app.db.outreach_models import (
     EmailCampaign,
     EmailEvent,
@@ -21,10 +29,17 @@ from app.db.outreach_models import (
 )
 from app.db.session import get_db
 from app.services.outreach.draft_generator import (
+    _build_industry_human_drafts,
+    _format_email_paragraphs,
     classify_and_draft_reply,
+    format_plain_to_html,
     lint_email_draft,
     regenerate_single_touch,
     score_email_draft,
+)
+from app.services.outreach.email_provider import (
+    BrevoEmailProvider,
+    DryRunEmailProvider,
 )
 from app.services.outreach.personalization import (
     detect_product_form_cue,
@@ -32,17 +47,48 @@ from app.services.outreach.personalization import (
 )
 from app.services.outreach.sequence_engine import (
     TERMINAL_STATUSES,
+    add_business_days,
     add_suppression,
     approve_campaign_sequences,
     enroll_buyers_into_campaign,
     get_campaign_analytics,
     get_or_create_sender_profile,
+    is_suppressed,
     process_due_sequences,
     record_bounce_or_unsubscribe,
     record_inbound_reply,
+    resolve_sender_email,
     serialize_sequence,
 )
-from app.utils import verify_demo_passcode
+from app.utils import is_valid_email, verify_demo_passcode
+
+
+def _verify_send_passcode(provided: str) -> None:
+    """
+    Strictly enforces password entry before ANY email can be sent (single, bulk, or Draft Studio).
+    Never bypasses even if ALLOW_OPEN_RUN is enabled.
+    """
+    if not DEMO_RUN_PASSCODE:
+        raise HTTPException(
+            status_code=503,
+            detail="Email sending is locked: DEMO_RUN_PASSCODE is not configured on the server.",
+        )
+    if not provided or not secrets.compare_digest(provided.strip(), DEMO_RUN_PASSCODE):
+        raise HTTPException(
+            status_code=401,
+            detail="Password required to send emails. Please enter the correct passcode.",
+        )
+
+
+def _select_live_or_dry_provider(dry_run: bool, sender_email: str):
+    if dry_run:
+        return DryRunEmailProvider(), ""
+    if not BREVO_API_KEY:
+        return None, "BREVO_API_KEY is missing in backend .env."
+    eff_sender = resolve_sender_email(sender_email)
+    if not eff_sender:
+        return None, "BREVO_SENDER_EMAIL (or Sender Profile email) is missing."
+    return BrevoEmailProvider(api_key=BREVO_API_KEY), ""
 
 router = APIRouter(prefix="/api", tags=["Outreach & Follow-Ups"])
 
@@ -161,11 +207,12 @@ def outreach_nav_summary(db: Session = Depends(get_db)):
 @router.get("/outreach/sender")
 def get_sender_profile(db: Session = Depends(get_db)):
     prof = get_or_create_sender_profile(db)
+    eff_sender = resolve_sender_email(prof.sender_email)
     return {
         "company_name": prof.company_name,
         "sender_name": prof.sender_name,
         "sender_title": getattr(prof, "sender_title", "Export Manager"),
-        "sender_email": prof.sender_email,
+        "sender_email": eff_sender,
         "reply_to_email": prof.reply_to_email,
         "phone_whatsapp": getattr(prof, "phone_whatsapp", ""),
         "website_url": getattr(prof, "website_url", ""),
@@ -598,6 +645,450 @@ def regenerate_message_endpoint(
             product_form_cue=form_cue,
         )
     return result
+
+
+class QuickEmailDraftRequest(BaseModel):
+    product_name: str = Field(default="Caustic Soda Flakes (NaOH 99%)", max_length=200)
+    hs_code: str = Field(default="281511", max_length=12)
+    touch_number: int = Field(default=1, ge=1, le=5)
+    angle: str = Field(default="standard", max_length=32)  # standard | shorter | direct | sample
+    use_llm: bool = False
+
+
+@router.get("/outreach/provider-status")
+def get_email_provider_status(db: Session = Depends(get_db)):
+    """Safe non-secret status showing whether Brevo live sending & password lock are ready."""
+    prof = get_or_create_sender_profile(db)
+    eff_sender = resolve_sender_email(prof.sender_email)
+    return {
+        "brevo_configured": bool(BREVO_API_KEY and eff_sender),
+        "brevo_key_present": bool(BREVO_API_KEY),
+        "sender_email": eff_sender,
+        "sender_name": (prof.sender_name or BREVO_SENDER_NAME).strip(),
+        "email_dry_run_env": EMAIL_DRY_RUN,
+        "passcode_required": True,
+        "passcode_configured": bool(DEMO_RUN_PASSCODE),
+    }
+
+
+class SendSingleBuyerEmailRequest(BaseModel):
+    to_email: Optional[str] = Field(default=None, max_length=260)
+    subject: str = Field(..., min_length=2, max_length=180)
+    body_text: str = Field(..., min_length=10, max_length=8000)
+    dry_run: bool = False
+
+
+class BulkSendBuyersRequest(BaseModel):
+    buyer_ids: List[int] = Field(..., min_length=1, max_length=50)
+    product_name: str = Field(default="Caustic Soda Flakes (NaOH 99%)", max_length=200)
+    hs_code: str = Field(default="281511", max_length=12)
+    angle: str = Field(default="standard", max_length=32)
+    dry_run: bool = False
+
+
+class SendMessageNowRequest(BaseModel):
+    dry_run: bool = False
+
+
+class TestEmailRequest(BaseModel):
+    to_email: str = Field(..., max_length=260)
+    subject: str = Field(default="Test — Shubh Bhoomi Brevo Connection", max_length=180)
+    body_text: str = Field(
+        default=(
+            "Hi Shahid,\n\n"
+            "This is a live test email sent from Shubh Bhoomi Exports via Brevo Transactional Email API.\n\n"
+            "If you received this in your inbox, your sender address, API key, and paragraph formatting are working cleanly.\n\n"
+            "Best,\nExport Sales Team · Shubh Bhoomi Exports"
+        ),
+        max_length=5000,
+    )
+    dry_run: bool = False
+
+
+@router.post("/outreach/test-send")
+def send_brevo_test_email(
+    req: TestEmailRequest,
+    x_demo_passcode: str = Header(default="", alias="X-Demo-Passcode"),
+    db: Session = Depends(get_db),
+):
+    """Strictly password-gated self-test endpoint to verify Brevo API key & sender configuration."""
+    _verify_send_passcode(x_demo_passcode)
+    to_email = (req.to_email or "").strip().lower()
+    if not is_valid_email(to_email):
+        raise HTTPException(status_code=400, detail="Please enter a valid recipient email address.")
+
+    sender = get_or_create_sender_profile(db)
+    eff_sender = resolve_sender_email(sender.sender_email)
+    provider, err = _select_live_or_dry_provider(req.dry_run, eff_sender)
+    if provider is None:
+        raise HTTPException(status_code=503, detail=err)
+
+    clean_body = _format_email_paragraphs(req.body_text)
+    res = provider.send_email(
+        sender_name=(sender.sender_name or BREVO_SENDER_NAME).strip(),
+        sender_email=eff_sender,
+        reply_to_email=(sender.reply_to_email or eff_sender).strip(),
+        to_email=to_email,
+        to_name="Test Recipient",
+        subject=req.subject.strip(),
+        body_text=clean_body,
+        body_html=format_plain_to_html(clean_body),
+        headers={"X-ShubhBhoomi-Test": "true"},
+        tags=["brevo-test"],
+    )
+    if not res.ok:
+        raise HTTPException(status_code=502, detail=f"Brevo test send failed: {res.error}")
+
+    return {
+        "ok": True,
+        "provider": res.provider,
+        "dry_run": req.dry_run,
+        "message_id": res.message_id,
+        "to_email": to_email,
+        "sender_email": eff_sender,
+    }
+
+
+@router.post("/outreach/buyers/{buyer_id}/send-now")
+def send_single_buyer_email_now(
+    buyer_id: int,
+    req: SendSingleBuyerEmailRequest,
+    x_demo_passcode: str = Header(default="", alias="X-Demo-Passcode"),
+    db: Session = Depends(get_db),
+):
+    """Strictly password-gated single email send directly via Brevo (or dry-run sandbox)."""
+    _verify_send_passcode(x_demo_passcode)
+    buyer = db.get(Buyer, buyer_id)
+    if not buyer:
+        raise HTTPException(status_code=404, detail="Buyer not found.")
+    to_email = (req.to_email or buyer.primary_email or "").strip().lower()
+    if not is_valid_email(to_email):
+        raise HTTPException(status_code=400, detail="Valid recipient email address is required.")
+    sup = is_suppressed(db, to_email)
+    if sup:
+        raise HTTPException(status_code=409, detail=f"Recipient is suppressed ({sup.reason}).")
+
+    sender = get_or_create_sender_profile(db)
+    eff_sender = resolve_sender_email(sender.sender_email)
+    provider, err = _select_live_or_dry_provider(req.dry_run, eff_sender)
+    if provider is None:
+        raise HTTPException(status_code=503, detail=err)
+
+    clean_body = _format_email_paragraphs(req.body_text)
+    body_html = format_plain_to_html(clean_body)
+    res = provider.send_email(
+        sender_name=(sender.sender_name or BREVO_SENDER_NAME).strip(),
+        sender_email=eff_sender,
+        reply_to_email=(sender.reply_to_email or eff_sender).strip(),
+        to_email=to_email,
+        to_name=buyer.company_name,
+        subject=req.subject.strip(),
+        body_text=clean_body,
+        body_html=body_html,
+        headers={"X-ShubhBhoomi-BuyerId": str(buyer.id)},
+        tags=["quick-send", f"hs-{buyer.hs_code or '281511'}"],
+    )
+    if not res.ok:
+        raise HTTPException(status_code=502, detail=f"Brevo send failed: {res.error}")
+
+    if not req.dry_run and (buyer.outreach_status or "not_contacted") in ("not_contacted", "draft"):
+        buyer.outreach_status = "contacted"
+        db.commit()
+
+    return {
+        "ok": True,
+        "provider": res.provider,
+        "dry_run": req.dry_run,
+        "message_id": res.message_id,
+        "to_email": to_email,
+        "company_name": buyer.company_name,
+    }
+
+
+@router.post("/outreach/buyers/bulk-send")
+def bulk_send_buyers_email(
+    req: BulkSendBuyersRequest,
+    x_demo_passcode: str = Header(default="", alias="X-Demo-Passcode"),
+    db: Session = Depends(get_db),
+):
+    """Strictly password-gated bulk send (up to 50 buyers per batch) via Brevo with suppression checks."""
+    _verify_send_passcode(x_demo_passcode)
+    sender = get_or_create_sender_profile(db)
+    eff_sender = resolve_sender_email(sender.sender_email)
+    provider, err = _select_live_or_dry_provider(req.dry_run, eff_sender)
+    if provider is None:
+        raise HTTPException(status_code=503, detail=err)
+
+    buyers = db.scalars(select(Buyer).where(Buyer.id.in_(req.buyer_ids))).all()
+    market_rows = db.scalars(select(MarketTimeseries).order_by(desc(MarketTimeseries.period_year))).all()
+    share_by_country: dict[str, float] = {}
+    for mr in market_rows:
+        share_by_country.setdefault(mr.country_name, float(mr.india_share_pct or 0.0))
+
+    temp_camp = EmailCampaign(
+        name="Bulk Quick Send",
+        hs_code=req.hs_code or "281511",
+        product_name=req.product_name.strip() or "Caustic Soda Flakes (NaOH 99%)",
+        tone="direct" if req.angle == "direct" else "consultative",
+        language="English",
+        max_touches=5,
+        min_business_days=3,
+        max_business_days=5,
+        daily_send_cap=50,
+        per_domain_daily_cap=2,
+        dry_run=req.dry_run,
+        status="active",
+    )
+
+    sent = 0
+    skipped_no_email = 0
+    skipped_suppressed = 0
+    failed = 0
+    results = []
+
+    for b in buyers:
+        to_email = (b.primary_email or "").strip().lower()
+        if not is_valid_email(to_email):
+            skipped_no_email += 1
+            results.append({"buyer_id": b.id, "company": b.company_name, "status": "skipped_no_email"})
+            continue
+        sup = is_suppressed(db, to_email)
+        if sup:
+            skipped_suppressed += 1
+            results.append({"buyer_id": b.id, "company": b.company_name, "status": f"suppressed:{sup.reason}"})
+            continue
+
+        drafts = _build_industry_human_drafts(b, temp_camp, sender, share_by_country.get(b.country, 0.0))
+        picked = drafts[0]
+        subj = str(picked["subject"]).strip()
+        body = _format_email_paragraphs(str(picked["body_text"]))
+        if req.angle == "shorter":
+            parts = [p.strip() for p in body.split("\n\n") if p.strip()]
+            if len(parts) >= 4:
+                body = "\n\n".join(parts[:2] + [parts[-1]])
+
+        res = provider.send_email(
+            sender_name=(sender.sender_name or BREVO_SENDER_NAME).strip(),
+            sender_email=eff_sender,
+            reply_to_email=(sender.reply_to_email or eff_sender).strip(),
+            to_email=to_email,
+            to_name=b.company_name,
+            subject=subj,
+            body_text=body,
+            body_html=format_plain_to_html(body),
+            headers={"X-ShubhBhoomi-BuyerId": str(b.id)},
+            tags=["bulk-send", f"hs-{b.hs_code or '281511'}"],
+        )
+        if res.ok:
+            sent += 1
+            if not req.dry_run and (b.outreach_status or "not_contacted") in ("not_contacted", "draft"):
+                b.outreach_status = "contacted"
+            results.append({"buyer_id": b.id, "company": b.company_name, "email": to_email, "status": "sent"})
+        else:
+            failed += 1
+            results.append({"buyer_id": b.id, "company": b.company_name, "email": to_email, "status": "failed", "error": res.error[:120]})
+
+    db.commit()
+    return {
+        "total": len(buyers),
+        "sent": sent,
+        "skipped_no_email": skipped_no_email,
+        "skipped_suppressed": skipped_suppressed,
+        "failed": failed,
+        "dry_run": req.dry_run,
+        "provider": provider.name,
+        "results": results,
+    }
+
+
+@router.post("/outreach/messages/{message_id}/send-now")
+def send_draft_message_now(
+    message_id: int,
+    req: SendMessageNowRequest,
+    x_demo_passcode: str = Header(default="", alias="X-Demo-Passcode"),
+    db: Session = Depends(get_db),
+):
+    """Strictly password-gated immediate Brevo send for a single Draft Studio message."""
+    _verify_send_passcode(x_demo_passcode)
+    msg = db.get(EmailMessage, message_id)
+    if not msg:
+        raise HTTPException(status_code=404, detail="Message not found.")
+    if msg.status not in ("draft", "approved"):
+        raise HTTPException(status_code=400, detail=f"Message is already {msg.status}.")
+    seq = db.get(EmailSequence, msg.sequence_id)
+    if not seq:
+        raise HTTPException(status_code=404, detail="Sequence not found.")
+    sup = is_suppressed(db, seq.recipient_email)
+    if sup:
+        raise HTTPException(status_code=409, detail=f"Recipient is suppressed ({sup.reason}).")
+
+    sender = get_or_create_sender_profile(db)
+    eff_sender = resolve_sender_email(sender.sender_email)
+    provider, err = _select_live_or_dry_provider(req.dry_run, eff_sender)
+    if provider is None:
+        raise HTTPException(status_code=503, detail=err)
+
+    clean_body = _format_email_paragraphs(msg.body_text)
+    res = provider.send_email(
+        sender_name=(sender.sender_name or BREVO_SENDER_NAME).strip(),
+        sender_email=eff_sender,
+        reply_to_email=(sender.reply_to_email or eff_sender).strip(),
+        to_email=seq.recipient_email,
+        to_name=seq.company_name,
+        subject=msg.subject.strip(),
+        body_text=clean_body,
+        body_html=format_plain_to_html(clean_body),
+        headers={"X-ShubhBhoomi-SeqId": str(seq.id), "X-ShubhBhoomi-Touch": str(msg.touch_number)},
+        tags=["draft-studio", f"touch-{msg.touch_number}"],
+    )
+    if not res.ok:
+        raise HTTPException(status_code=502, detail=f"Brevo send failed: {res.error}")
+
+    now = datetime.now(timezone.utc)
+    msg.status = "sent"
+    msg.provider = res.provider
+    msg.provider_message_id = res.message_id
+    msg.sent_at = now
+    msg.body_text = clean_body
+    seq.current_touch = max(seq.current_touch, msg.touch_number)
+    if seq.current_touch >= seq.max_touches:
+        seq.status = "completed_no_reply"
+        seq.next_send_at = None
+    else:
+        seq.status = "waiting_gap"
+        seq.next_send_at = add_business_days(now, 3, seq.country)
+    db.add(
+        EmailEvent(
+            sequence_id=seq.id,
+            message_id=msg.id,
+            event_type="sent",
+            touch_number=msg.touch_number,
+            detail=f"Sent immediately via {res.provider} ({res.message_id})",
+        )
+    )
+    if not req.dry_run:
+        buyer = db.get(Buyer, seq.buyer_id)
+        if buyer and (buyer.outreach_status or "not_contacted") in ("not_contacted", "draft"):
+            buyer.outreach_status = "contacted"
+    db.commit()
+    return {
+        "ok": True,
+        "provider": res.provider,
+        "dry_run": req.dry_run,
+        "message_id": res.message_id,
+        "to_email": seq.recipient_email,
+        "touch_number": msg.touch_number,
+    }
+
+
+@router.post("/outreach/buyers/{buyer_id}/quick-draft")
+def quick_email_draft_for_buyer(
+    buyer_id: int,
+    req: QuickEmailDraftRequest,
+    db: Session = Depends(get_db),
+):
+    """
+    Returns an instant personalized default outreach email (use_llm=False) OR
+    an AI-generated draft via Gemini/Groq (use_llm=True) for a single buyer right
+    from Leads Explorer or Dashboard — no campaign creation required.
+    """
+    buyer = db.get(Buyer, buyer_id)
+    if not buyer:
+        raise HTTPException(status_code=404, detail="Buyer not found.")
+    sender = get_or_create_sender_profile(db)
+    form_cue = detect_product_form_cue(
+        buyer.verification_source_url,
+        buyer.buyer_fit_notes,
+        buyer.company_name,
+    )
+    temp_camp = EmailCampaign(
+        name="Quick Draft",
+        hs_code=req.hs_code or buyer.hs_code or "281511",
+        product_name=req.product_name.strip() or "Caustic Soda Flakes (NaOH 99%)",
+        tone="direct" if req.angle == "direct" else "consultative",
+        language="English",
+        max_touches=5,
+        min_business_days=3,
+        max_business_days=5,
+        daily_send_cap=50,
+        per_domain_daily_cap=2,
+        dry_run=True,
+        status="draft",
+    )
+
+    market_row = db.scalar(
+        select(MarketTimeseries)
+        .where(MarketTimeseries.country_name == buyer.country)
+        .order_by(desc(MarketTimeseries.period_year))
+        .limit(1)
+    )
+    india_share_pct = float(market_row.india_share_pct) if market_row else 0.0
+
+    drafts = _build_industry_human_drafts(buyer, temp_camp, sender, india_share_pct)
+    idx = max(0, min(len(drafts) - 1, req.touch_number - 1))
+    picked = drafts[idx]
+    subj = str(picked["subject"]).strip()
+    body = _format_email_paragraphs(str(picked["body_text"]))
+    model_used = str(picked.get("model_used") or "template:person-aware")
+
+    if req.use_llm:
+        mode_map = {
+            "shorter": ("shorter", "backup_quote"),
+            "direct": ("angle", "price_margin"),
+            "sample": ("angle", "sample_pack"),
+            "standard": ("regenerate", "backup_quote"),
+        }
+        mode, angle = mode_map.get(req.angle, ("regenerate", "backup_quote"))
+        rewritten = regenerate_single_touch(
+            buyer=buyer,
+            campaign=temp_camp,
+            sender=sender,
+            current_subject=subj,
+            current_body=body,
+            touch_number=req.touch_number,
+            mode=mode,
+            angle=angle,
+        )
+        subj = str(rewritten.get("subject") or subj).strip()
+        body = _format_email_paragraphs(str(rewritten.get("body_text") or body))
+        model_used = str(rewritten.get("model_used") or "template:fallback")
+    elif req.angle == "shorter":
+        parts = [p.strip() for p in body.split("\n\n") if p.strip()]
+        if len(parts) >= 4:
+            body = "\n\n".join(parts[:2] + [parts[-1]])
+    elif req.angle == "sample":
+        if "sample" not in body.lower():
+            parts = [p.strip() for p in body.split("\n\n") if p.strip()]
+            if len(parts) >= 2:
+                parts.insert(-1, f"Happy to send a batch COA and lab sample ({sender.sample_policy}) before you consider a trial container.")
+                body = "\n\n".join(parts)
+
+    quality = score_email_draft(
+        subject=subj,
+        body_text=body,
+        buyer_company=buyer.company_name,
+        buyer_country=buyer.country,
+        buyer_email=buyer.primary_email,
+        product_form_cue=form_cue,
+    )
+    to_email = (buyer.primary_email or "").strip()
+    mailto_url = (
+        f"mailto:{quote(to_email)}?subject={quote(subj)}&body={quote(body)}"
+        if to_email
+        else f"mailto:?subject={quote(subj)}&body={quote(body)}"
+    )
+    return {
+        "buyer_id": buyer.id,
+        "company_name": buyer.company_name,
+        "country": buyer.country,
+        "to_email": to_email,
+        "subject": subj,
+        "body_text": body,
+        "mailto_url": mailto_url,
+        "model_used": model_used,
+        "product_form_cue": form_cue,
+        "quality": quality,
+    }
 
 
 @router.post("/outreach/buyers/{buyer_id}/whatsapp-draft")

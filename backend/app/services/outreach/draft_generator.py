@@ -68,6 +68,43 @@ class ReplyTriagePayload(BaseModel):
     suggested_reply: str = Field(description="Natural 40-85 word human reply addressing the buyer's exact ask.")
 
 
+def _format_email_paragraphs(text: str) -> str:
+    """Normalizes LLM plain-text email formatting so greetings, paragraphs, bullets, and sign-offs always sit on clean lines."""
+    if not text:
+        return ""
+    s = str(text)
+    # Convert literal escaped newlines if an LLM double-escaped JSON output
+    if "\\n" in s:
+        s = s.replace("\\r\\n", "\n").replace("\\n", "\n")
+    s = s.replace("\r\n", "\n").replace("\r", "\n").strip()
+
+    # Put greeting on its own paragraph if glued to the first sentence (e.g., "Hi John, Came across...")
+    s = re.sub(
+        r"^((?:Hi|Hello|Dear)\s+[^,\n]{1,40},)[ \t]+(?=[A-Z0-9])",
+        r"\1\n\n",
+        s,
+        count=1,
+    )
+    # Put sign-off on its own paragraph if glued to the previous sentence
+    s = re.sub(
+        r"([.?!])[ \t]+((?:Best(?: regards)?|Thanks|Regards|Warm regards|Cheers|Sincerely),)(?:[ \t]+|$)",
+        r"\1\n\n\2\n",
+        s,
+    )
+    # Put "Best, Name" on two lines when still on one line at the start of a line
+    s = re.sub(
+        r"(?m)^((?:Best(?: regards)?|Thanks|Regards|Warm regards|Cheers|Sincerely),)[ \t]+(?=\S)",
+        r"\1\n",
+        s,
+    )
+    # Ensure inline hyphen bullets break onto their own lines
+    s = re.sub(r"(:)[ \t]+(-[ \t]+)", r"\1\n\2", s)
+    # Clean trailing spaces and collapse excessive blank lines
+    s = "\n".join(line.rstrip() for line in s.split("\n"))
+    s = re.sub(r"\n{3,}", "\n\n", s)
+    return s.strip()
+
+
 def lint_email_draft(subject: str, body_text: str) -> List[str]:
     warnings: List[str] = []
     subj = (subject or "").strip()
@@ -471,6 +508,7 @@ def generate_sequence_drafts(
             f"- Subject: 3-6 natural words (sentence case, NO ALL CAPS, NO exclamation marks). Touches 2-5 reuse 'Re: <Touch 1 subject>'.\n"
             f"- Body: 45-95 words ONLY. Touch 1 must reference the buyer's actual product form/site detail naturally.\n"
             f"- End each email with ONE low-friction question and this exact signature:\n{sig}\n"
+            f"- FORMATTING: Use real newline characters (\\n\\n) for clean B2B paragraphs: greeting on line 1, blank line, 1-2 short paragraphs separated by blank lines, blank line, then the sign-off/signature on separate lines. NEVER return a single wall of text.\n"
             f"- ZERO placeholders like [Name] or {{var}}."
         )
         payload, model_used = _run_with_fallback(
@@ -486,9 +524,9 @@ def generate_sequence_drafts(
             out.append({
                 "touch_number": idx,
                 "subject": t.subject.strip(),
-                "body_text": t.body_text.strip(),
+                "body_text": _format_email_paragraphs(t.body_text),
                 "model_used": model_used,
-                "lint_warnings": lint_email_draft(t.subject, t.body_text),
+                "lint_warnings": lint_email_draft(t.subject, _format_email_paragraphs(t.body_text)),
             })
         return out, model_used
     except Exception:
@@ -568,6 +606,7 @@ def regenerate_single_touch(
             f"Current Subject: {current_subject}\n"
             f"Current Body:\n{current_body}\n\n"
             f"Keep signature:\n{sig}\n"
+            f"FORMATTING: Use real blank lines (\\n\\n) after the greeting, between short 1-2 sentence paragraphs, and before the sign-off/signature on separate lines. NEVER output one single block paragraph.\n"
             f"Rules: Zero AI clichés, zero placeholders, 35-100 words, one clear question."
         )
         res, model_used = _run_with_fallback(
@@ -577,7 +616,7 @@ def regenerate_single_touch(
             system_role="You are a practical Indian export manager editing cold B2B emails. Return valid json only.",
         )
         subj = res.subject.strip()
-        body = res.body_text.strip()
+        body = _format_email_paragraphs(res.body_text)
         return {
             "subject": subj,
             "body_text": body,
@@ -662,7 +701,8 @@ def classify_and_draft_reply(
             f"Inbound Subject: {inbound_subject}\n"
             f"Inbound Body:\n{inbound_body}\n\n"
             f"Sender Signature:\n{sig}\n"
-            f"Sender Terms: MOQ {getattr(sender, 'moq', '1x20ft FCL')}, {getattr(sender, 'lead_time', '7-10 days')}, {getattr(sender, 'payment_terms', 'T/T or LC at sight')}."
+            f"Sender Terms: MOQ {getattr(sender, 'moq', '1x20ft FCL')}, {getattr(sender, 'lead_time', '7-10 days')}, {getattr(sender, 'payment_terms', 'T/T or LC at sight')}.\n"
+            f"FORMATTING: Format suggested_reply with real blank lines (\\n\\n) after the greeting, between short paragraphs, and before the signature lines. Never write one giant paragraph."
         )
         res, model_used = _run_with_fallback(
             gemini_client=gemini_client,
@@ -675,8 +715,8 @@ def classify_and_draft_reply(
             "confidence": res.confidence,
             "summary": res.summary,
             "recommended_crm_stage": res.recommended_crm_stage,
-            "suggested_subject": res.suggested_subject,
-            "suggested_reply": res.suggested_reply,
+            "suggested_subject": res.suggested_subject.strip(),
+            "suggested_reply": _format_email_paragraphs(res.suggested_reply),
             "model_used": model_used,
         }
     except Exception:

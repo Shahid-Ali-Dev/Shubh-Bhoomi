@@ -170,6 +170,7 @@ export interface BuyerStats {
     email_typos: number;
     whatsapp_only: number;
     missing_email: number;
+    site_issues?: number;
   };
 }
 
@@ -730,6 +731,126 @@ export const fetchWhatsappDraftApi = (buyerId: number, productName = "Caustic So
     }
   );
 
+export interface QuickEmailDraftResponse {
+  buyer_id: number;
+  company_name: string;
+  country: string;
+  to_email: string;
+  subject: string;
+  body_text: string;
+  mailto_url: string;
+  model_used: string;
+  product_form_cue: string;
+  quality: DraftQualityScore;
+}
+
+export const fetchQuickEmailDraftApi = (
+  buyerId: number,
+  payload: {
+    product_name?: string;
+    hs_code?: string;
+    touch_number?: number;
+    angle?: "standard" | "shorter" | "direct" | "sample";
+    use_llm?: boolean;
+  } = {}
+) =>
+  reqJson<QuickEmailDraftResponse>(`/api/outreach/buyers/${buyerId}/quick-draft`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+
+export interface EmailProviderStatus {
+  brevo_configured: boolean;
+  brevo_key_present: boolean;
+  sender_email: string;
+  sender_name: string;
+  email_dry_run_env: boolean;
+  passcode_required: boolean;
+  passcode_configured: boolean;
+}
+
+export const fetchEmailProviderStatus = () =>
+  reqJson<EmailProviderStatus>("/api/outreach/provider-status", undefined, 15_000);
+
+export const sendSingleBuyerEmailApi = (
+  buyerId: number,
+  payload: { to_email?: string; subject: string; body_text: string; dry_run: boolean },
+  passcode: string
+) =>
+  reqJson<{
+    ok: boolean;
+    provider: string;
+    dry_run: boolean;
+    message_id: string;
+    to_email: string;
+    company_name: string;
+  }>(`/api/outreach/buyers/${buyerId}/send-now`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Demo-Passcode": passcode },
+    body: JSON.stringify(payload),
+  });
+
+export const bulkSendBuyersEmailApi = (
+  payload: {
+    buyer_ids: number[];
+    product_name?: string;
+    hs_code?: string;
+    angle?: "standard" | "shorter" | "direct";
+    dry_run: boolean;
+  },
+  passcode: string
+) =>
+  reqJson<{
+    total: number;
+    sent: number;
+    skipped_no_email: number;
+    skipped_suppressed: number;
+    failed: number;
+    dry_run: boolean;
+    provider: string;
+    results: { buyer_id: number; company: string; email?: string; status: string; error?: string }[];
+  }>("/api/outreach/buyers/bulk-send", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Demo-Passcode": passcode },
+    body: JSON.stringify(payload),
+  });
+
+export const sendDraftMessageNowApi = (
+  messageId: number,
+  dryRun: boolean,
+  passcode: string
+) =>
+  reqJson<{
+    ok: boolean;
+    provider: string;
+    dry_run: boolean;
+    message_id: string;
+    to_email: string;
+    touch_number: number;
+  }>(`/api/outreach/messages/${messageId}/send-now`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Demo-Passcode": passcode },
+    body: JSON.stringify({ dry_run: dryRun }),
+  });
+
+export const sendBrevoTestEmailApi = (
+  payload: { to_email: string; subject?: string; body_text?: string; dry_run: boolean },
+  passcode: string
+) =>
+  reqJson<{
+    ok: boolean;
+    provider: string;
+    dry_run: boolean;
+    message_id: string;
+    to_email: string;
+    sender_email: string;
+  }>("/api/outreach/test-send", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Demo-Passcode": passcode },
+    body: JSON.stringify(payload),
+  });
+
 export const cleanupNoisyBuyersApi = (apply: boolean, passcode: string) =>
   reqJson<{
     applied: boolean;
@@ -743,3 +864,109 @@ export const cleanupNoisyBuyersApi = (apply: boolean, passcode: string) =>
     method: "POST",
     headers: { "X-Demo-Passcode": passcode },
   });
+
+export type RescrapeScope =
+  | "issues"
+  | "unreachable"
+  | "bot_protected"
+  | "missing_contacts"
+  | "selected";
+
+export interface RescrapeSummary {
+  total: number;
+  fixed: number;
+  new_emails: number;
+  new_phones: number;
+  still_failing: number;
+  sheets_updated: number;
+  elapsed_sec: number;
+}
+
+export interface RescrapeEvent {
+  type: "start" | "log" | "item" | "done";
+  level?: "info" | "ok" | "warn" | "error" | "dim";
+  line?: string;
+  total?: number;
+  done?: number;
+  buyer_id?: number;
+  fixed?: boolean;
+  summary?: RescrapeSummary;
+}
+
+export const organizeSheetBuyersApi = (passcode: string) =>
+  reqJson<{
+    verified_count: number;
+    manual_count: number;
+    moved_to_manual: number;
+    moved_to_verified: number;
+    sheet_url?: string;
+    skipped?: string;
+  }>("/api/buyers/sheets/organize", {
+    method: "POST",
+    headers: { "X-Demo-Passcode": passcode },
+  });
+
+export async function streamRescrapeIssues(
+  payload: {
+    scope: RescrapeScope;
+    buyer_ids?: number[];
+    hs_code?: string;
+    sync_sheets: boolean;
+    move_issues_to_tab?: boolean;
+    allow_playwright?: boolean;
+    verify_mx: boolean;
+    check_robots: boolean;
+    max_items?: number;
+  },
+  passcode: string,
+  onEvent: (evt: RescrapeEvent) => void,
+  signal?: AbortSignal
+): Promise<void> {
+  const resp = await fetch(`${BACKEND_BASE_URL}/api/buyers/rescrape-issues`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-Demo-Passcode": passcode,
+    },
+    body: JSON.stringify(payload),
+    signal,
+  });
+  if (!resp.ok) {
+    let msg = `HTTP ${resp.status}`;
+    try {
+      const body = (await resp.json()) as { detail?: string; message?: string };
+      msg = body.detail || body.message || msg;
+    } catch {
+      // keep fallback
+    }
+    throw new Error(msg);
+  }
+  const reader = resp.body?.getReader();
+  if (!reader) return;
+  const decoder = new TextDecoder();
+  let buf = "";
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buf += decoder.decode(value, { stream: true });
+    const lines = buf.split("\n");
+    buf = lines.pop() ?? "";
+    for (const raw of lines) {
+      const trimmed = raw.trim();
+      if (!trimmed) continue;
+      try {
+        onEvent(JSON.parse(trimmed) as RescrapeEvent);
+      } catch {
+        onEvent({ type: "log", level: "dim", line: trimmed });
+      }
+    }
+  }
+  if (buf.trim()) {
+    try {
+      onEvent(JSON.parse(buf.trim()) as RescrapeEvent);
+    } catch {
+      // ignore trailing noise
+    }
+  }
+  invalidateV2Cache("/api/buyers");
+}

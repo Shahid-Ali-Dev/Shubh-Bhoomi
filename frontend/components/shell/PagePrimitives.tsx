@@ -45,15 +45,43 @@ export function PageHeader({
 
 type AccentTone = "navy" | "teal" | "blue" | "violet" | "amber" | "rose" | "emerald";
 
-const TONE_MAP: Record<AccentTone, { border: string; iconBg: string; val: string }> = {
-  navy: { border: "border-t-[#1B365D]", iconBg: "bg-[#1B365D]/10 text-[#1B365D]", val: "text-slate-900" },
-  teal: { border: "border-t-[#0F766E]", iconBg: "bg-teal-50 text-[#0F766E]", val: "text-[#0F766E]" },
-  blue: { border: "border-t-blue-600", iconBg: "bg-blue-50 text-blue-700", val: "text-slate-900" },
-  violet: { border: "border-t-violet-600", iconBg: "bg-violet-50 text-violet-700", val: "text-slate-900" },
-  amber: { border: "border-t-amber-500", iconBg: "bg-amber-50 text-amber-700", val: "text-amber-700" },
-  rose: { border: "border-t-rose-600", iconBg: "bg-rose-50 text-rose-700", val: "text-rose-700" },
-  emerald: { border: "border-t-emerald-600", iconBg: "bg-emerald-50 text-emerald-700", val: "text-emerald-700" },
+const TONE_MAP: Record<AccentTone, { bar: string; iconBg: string; val: string }> = {
+  navy: { bar: "bg-[#1B365D]", iconBg: "bg-[#1B365D]/10 text-[#1B365D]", val: "text-slate-900" },
+  teal: { bar: "bg-[#0F766E]", iconBg: "bg-teal-50 text-[#0F766E]", val: "text-[#0F766E]" },
+  blue: { bar: "bg-blue-600", iconBg: "bg-blue-50 text-blue-700", val: "text-slate-900" },
+  violet: { bar: "bg-violet-600", iconBg: "bg-violet-50 text-violet-700", val: "text-slate-900" },
+  amber: { bar: "bg-amber-500", iconBg: "bg-amber-50 text-amber-700", val: "text-amber-700" },
+  rose: { bar: "bg-rose-600", iconBg: "bg-rose-50 text-rose-700", val: "text-rose-700" },
+  emerald: { bar: "bg-emerald-600", iconBg: "bg-emerald-50 text-emerald-700", val: "text-emerald-700" },
 };
+
+/**
+ * Unified single-row metrics ribbon (desktop: 1 horizontal row with crisp vertical dividers;
+ * mobile: clean 2-column hairline-divided grid inside the same rounded surface).
+ */
+export function KpiRibbon({
+  children,
+  count = 4,
+}: {
+  children: React.ReactNode;
+  count?: number;
+}) {
+  const lgCols =
+    count >= 6
+      ? "lg:grid-cols-6"
+      : count === 5
+        ? "lg:grid-cols-5"
+        : count === 3
+          ? "lg:grid-cols-3"
+          : "lg:grid-cols-4";
+  return (
+    <section
+      className={`overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xs grid grid-cols-2 ${lgCols} [&>*]:border-b [&>*]:border-r [&>*]:border-slate-100 lg:[&>*]:border-b-0 [&>*:nth-child(2n)]:border-r-0 lg:[&>*:nth-child(2n)]:border-r lg:[&>*:last-child]:border-r-0 max-lg:[&>*:last-child:nth-child(odd)]:col-span-2 max-lg:[&>*:last-child:nth-child(odd)]:border-r-0 max-lg:[&>*:last-child]:border-b-0 max-lg:[&>*:nth-last-child(2):nth-child(odd)]:border-b-0`}
+    >
+      {children}
+    </section>
+  );
+}
 
 export function KpiCard({
   label,
@@ -63,6 +91,7 @@ export function KpiCard({
   tone = "navy",
   onClick,
   active = false,
+  title,
 }: {
   label: string;
   value: string | number;
@@ -71,6 +100,7 @@ export function KpiCard({
   tone?: AccentTone;
   onClick?: () => void;
   active?: boolean;
+  title?: string;
 }) {
   const t = TONE_MAP[tone];
   const Comp = onClick ? "button" : "div";
@@ -78,24 +108,34 @@ export function KpiCard({
     <Comp
       type={onClick ? "button" : undefined}
       onClick={onClick}
-      className={`w-full rounded-xl border border-slate-200 border-t-2 ${t.border} bg-white p-4 text-left shadow-xs transition duration-150 ${
-        onClick ? "cursor-pointer hover:-translate-y-0.5 hover:border-slate-300 hover:shadow-sm" : ""
-      } ${active ? "ring-2 ring-[#0F766E]/40" : ""}`}
+      className={`group relative flex w-full min-w-0 flex-col justify-between px-3.5 py-3 text-left transition duration-150 sm:px-4 sm:py-3.5 ${
+        onClick ? "cursor-pointer hover:bg-slate-50/90" : ""
+      } ${active ? "bg-teal-50/60" : "bg-white"}`}
     >
-      <div className="flex items-start justify-between gap-2.5">
-        <div className="min-w-0">
-          <p className="truncate text-[10.5px] font-semibold uppercase tracking-wide text-slate-500">
+      <span
+        className={`pointer-events-none absolute inset-x-0 top-0 h-0.5 transition-opacity ${t.bar} ${
+          active ? "opacity-100" : "opacity-0 group-hover:opacity-75"
+        }`}
+      />
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0 flex-1">
+          <p className="truncate text-[10px] font-semibold uppercase tracking-wide text-slate-500">
             {label}
           </p>
-          <p className={`mt-1.5 text-xl font-bold tracking-tight tabular-nums sm:text-2xl ${t.val}`}>
+          <p
+            title={title}
+            className={`mt-1 truncate text-lg font-bold leading-tight tracking-tight tabular-nums sm:text-xl ${t.val}`}
+          >
             {value}
           </p>
         </div>
-        <div className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${t.iconBg}`}>
-          <Icon className="h-4 w-4" />
+        <div className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${t.iconBg}`}>
+          <Icon className="h-3.5 w-3.5" />
         </div>
       </div>
-      {sub ? <div className="mt-1.5 text-[11px] text-slate-500">{sub}</div> : null}
+      {sub ? (
+        <div className="mt-1 truncate text-[10.5px] text-slate-500">{sub}</div>
+      ) : null}
     </Comp>
   );
 }
@@ -152,27 +192,21 @@ export function EmptyState({
 }
 
 export function KpiStripSkeleton({ count = 4 }: { count?: number }) {
-  const gridCls =
-    count >= 6
-      ? "grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6"
-      : count === 5
-        ? "grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5"
-        : "grid-cols-2 gap-3 lg:grid-cols-4";
   return (
-    <div className={`grid ${gridCls}`}>
+    <KpiRibbon count={count}>
       {Array.from({ length: count }).map((_, i) => (
-        <div key={i} className="rounded-xl border border-slate-200 border-t-2 border-t-slate-200 bg-white p-4 shadow-xs">
+        <div key={i} className="bg-white px-4 py-3.5">
           <div className="flex items-start justify-between gap-2">
             <div className="flex-1 space-y-2">
               <div className="h-2.5 w-20 animate-pulse rounded bg-slate-200" />
-              <div className="h-6 w-16 animate-pulse rounded bg-slate-200" />
+              <div className="h-5 w-14 animate-pulse rounded bg-slate-200" />
               <div className="h-2 w-24 animate-pulse rounded bg-slate-100" />
             </div>
-            <div className="h-8 w-8 animate-pulse rounded-lg bg-slate-100" />
+            <div className="h-7 w-7 animate-pulse rounded-lg bg-slate-100" />
           </div>
         </div>
       ))}
-    </div>
+    </KpiRibbon>
   );
 }
 

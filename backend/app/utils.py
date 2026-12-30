@@ -210,7 +210,9 @@ def sheets_hyperlink(url: str, label: str = "") -> str:
     clean_url = clean_and_validate_url(url)
     if not clean_url:
         return ""
-    display = (label or domain_label(clean_url)).replace('"', '""')
+    clean_url = re.sub(r"[\r\n\t]+", "", clean_url).strip()
+    display = re.sub(r"[\r\n\t]+", " ", str(label or domain_label(clean_url))).strip()
+    display = display.replace('"', '""')
     safe_url = clean_url.replace('"', '""')
     return f'=HYPERLINK("{safe_url}", "{display}")'
 
@@ -251,8 +253,27 @@ def parse_top_suppliers_text(text: str) -> List[dict]:
 # ==========================================
 # EMAIL & PHONE HELPERS
 # ==========================================
+_GLUED_ROLE_EMAIL_RE = re.compile(
+    r"^\d{2,}(?=(?:info|sales|contact|admin|export|import|procurement|purchase|"
+    r"sourcing|supply|trade|commercial|enquir|inquir|hello|support|orders?|"
+    r"office|general|marketing|customercare|consumercare|helpdesk|reception|"
+    r"billing|accounts?)\b)",
+    re.I,
+)
+
+
+def clean_extracted_email(email: str) -> str:
+    """Strips glued leading phone digits (e.g. '555info@co.com' -> 'info@co.com')."""
+    em = (email or "").strip().lower()
+    if "@" not in em:
+        return em
+    local, dom = em.split("@", 1)
+    cleaned_local = _GLUED_ROLE_EMAIL_RE.sub("", local)
+    return f"{cleaned_local}@{dom}" if cleaned_local else em
+
+
 def is_valid_email(email: str) -> bool:
-    em = email.strip().lower()
+    em = clean_extracted_email(email)
     if not re.match(r"^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,10}$", em):
         return False
     return not any(bad in em for bad in IGNORED_EMAIL_PARTS)
@@ -413,27 +434,60 @@ def verify_demo_passcode(provided: str) -> None:
         raise HTTPException(status_code=401, detail="Invalid demo passcode.")
 
 
-def is_safe_public_url(url: str) -> bool:
-    """Blocks loopback, private, link-local, or non-HTTP(S) targets before live agent fetches."""
+_dns_safety_cache: Dict[str, Tuple[float, bool, str]] = {}
+_DNS_OK_TTL_SEC = 1800.0
+_DNS_FAIL_TTL_SEC = 45.0
+
+
+def check_public_url_safety(url: str, retries: int = 2) -> Tuple[bool, str]:
+    """
+    Blocks loopback, private, link-local, or non-HTTP(S) targets before live agent fetches.
+    Caches resolved hosts in-memory so concurrent subpage scrapes don't flood DNS.
+    Returns (is_safe, reason) where reason is 'ok', 'invalid_url', 'ssrf_blocked', or 'dns_fail'.
+    """
     cleaned = clean_and_validate_url(url)
     if not cleaned:
-        return False
+        return False, "invalid_url"
     host = (urlparse(cleaned).hostname or "").strip().lower()
     if not host or host in ("localhost", "0.0.0.0") or host.endswith((".local", ".internal")):
-        return False
-    try:
-        infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
-        for info in infos:
-            ip_str = info[4][0].split("%")[0]
-            ip_obj = ipaddress.ip_address(ip_str)
-            if (
-                ip_obj.is_private
-                or ip_obj.is_loopback
-                or ip_obj.is_link_local
-                or ip_obj.is_reserved
-                or ip_obj.is_multicast
-            ):
-                return False
-    except Exception:
-        return False
-    return True
+        return False, "ssrf_blocked"
+
+    now = time.time()
+    cached = _dns_safety_cache.get(host)
+    if cached and cached[0] > now:
+        return cached[1], cached[2]
+
+    last_reason = "dns_fail"
+    for attempt in range(max(1, retries)):
+        try:
+            infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+            for info in infos:
+                ip_str = info[4][0].split("%")[0]
+                ip_obj = ipaddress.ip_address(ip_str)
+                if (
+                    ip_obj.is_private
+                    or ip_obj.is_loopback
+                    or ip_obj.is_link_local
+                    or ip_obj.is_reserved
+                    or ip_obj.is_multicast
+                ):
+                    _dns_safety_cache[host] = (now + _DNS_OK_TTL_SEC, False, "ssrf_blocked")
+                    return False, "ssrf_blocked"
+            _dns_safety_cache[host] = (now + _DNS_OK_TTL_SEC, True, "ok")
+            return True, "ok"
+        except socket.gaierror:
+            last_reason = "dns_fail"
+            if attempt + 1 < retries:
+                time.sleep(0.15)
+        except Exception:
+            last_reason = "dns_fail"
+            break
+
+    _dns_safety_cache[host] = (now + _DNS_FAIL_TTL_SEC, False, last_reason)
+    return False, last_reason
+
+
+def is_safe_public_url(url: str) -> bool:
+    """Blocks loopback, private, link-local, or non-HTTP(S) targets before live agent fetches."""
+    ok, _ = check_public_url_safety(url)
+    return ok

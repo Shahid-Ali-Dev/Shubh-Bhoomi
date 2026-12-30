@@ -89,6 +89,7 @@ async def discover_country_buyers_async(
     log_fn: Callable[[str], None] = print,
     on_stage_progress: Optional[Callable[[str], None]] = None,
     h1_client: Optional[httpx.AsyncClient] = None,
+    nossl_client: Optional[httpx.AsyncClient] = None,
     global_scrape_sem: Optional[asyncio.Semaphore] = None,
 ) -> Tuple[List[dict], dict]:
     """
@@ -272,6 +273,7 @@ async def discover_country_buyers_async(
         check_robots=check_robots,
         client=http_client,
         h1_client=h1_client,
+        nossl_client=nossl_client,
         global_sem=global_scrape_sem,
     )
 
@@ -360,7 +362,14 @@ async def discover_verified_buyers_v2(
             follow_redirects=True,
             timeout=httpx.Timeout(SCRAPER_READ_TIMEOUT, connect=SCRAPER_CONNECT_TIMEOUT),
             limits=limits,
-        ) as h1_client:
+        ) as h1_client, httpx.AsyncClient(
+            headers=BROWSER_HEADERS,
+            http2=False,
+            verify=False,
+            follow_redirects=True,
+            timeout=httpx.Timeout(SCRAPER_READ_TIMEOUT, connect=SCRAPER_CONNECT_TIMEOUT),
+            limits=limits,
+        ) as nossl_client:
             async with SearchRouter(http_client=http_client) as search_router:
 
                 async def _run_one(country_name: str):
@@ -396,6 +405,7 @@ async def discover_verified_buyers_v2(
                             log_fn=log_fn,
                             on_stage_progress=on_stage_progress,
                             h1_client=h1_client,
+                            nossl_client=nossl_client,
                             global_scrape_sem=global_scrape_sem,
                         )
                     all_records.extend(rows)

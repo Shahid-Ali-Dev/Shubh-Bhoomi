@@ -16,8 +16,10 @@ import {
   LayoutList,
   Loader2,
   Mail,
+  MailPlus,
   MessageCircle,
   Phone,
+  RefreshCw,
   Save,
   ScanSearch,
   Search,
@@ -30,11 +32,15 @@ import {
   X,
   Zap,
 } from "lucide-react";
+import BulkSendModal from "@/components/BulkSendModal";
 import PasscodeInput from "@/components/PasscodeInput";
+import QuickEmailDraftModal from "@/components/QuickEmailDraftModal";
+import RescrapeIssuesModal from "@/components/RescrapeIssuesModal";
 import CopyButton from "@/components/shell/CopyButton";
 import {
   EmptyState,
   KpiCard,
+  KpiRibbon,
   KpiStripSkeleton,
   ListRowsSkeleton,
   PageHeader,
@@ -66,6 +72,7 @@ const QUICK_FILTERS = [
   { id: "has_whatsapp", label: "Has WhatsApp" },
   { id: "whatsapp_only", label: "WA Only (No Email)" },
   { id: "needs_review", label: "Needs Review" },
+  { id: "site_issues", label: "Site Issues" },
   { id: "foreign_phone", label: "Foreign HQ" },
   { id: "duplicates", label: "Duplicates" },
   { id: "noise", label: "Noise Suspect" },
@@ -86,13 +93,24 @@ function tierBadgeClass(tier: string | null): string {
   return "bg-slate-100 text-slate-600 ring-slate-500/15";
 }
 
+function parsePhoneList(raw?: string | null): string[] {
+  if (!raw) return [];
+  const rough = raw
+    .split(/[\n,;|]+/)
+    .flatMap((chunk) => chunk.split(/(?=\+\d{2,3}[\s-]?\d)/))
+    .map((p) => p.trim())
+    .filter((p) => p.replace(/\D/g, "").length >= 7);
+  return Array.from(new Set(rough));
+}
+
 function fullContactSnippet(b: DbBuyerItem): string {
+  const phones = parsePhoneList(b.phone);
   return [
     b.company_name,
     b.contact_name_hint ? `Contact: ${b.contact_name_hint}` : "",
     `${b.country} · ${b.industry_sector}`,
     b.email ? `Email: ${b.email}` : "",
-    b.phone ? `Phone: ${b.phone}` : "",
+    phones.length ? `Phone: ${phones.join(" / ")}` : "",
     b.whatsapp_label ? `WhatsApp: ${b.whatsapp_label.replace("WA · ", "")}` : "",
     b.website_url ? `Web: ${b.website_url}` : "",
   ]
@@ -103,6 +121,7 @@ function fullContactSnippet(b: DbBuyerItem): string {
 export default function LeadsExplorerPage() {
   const { notify } = useToast();
   const searchRef = useRef<HTMLInputElement | null>(null);
+  const tableTopRef = useRef<HTMLDivElement | null>(null);
 
   const [items, setItems] = useState<DbBuyerItem[]>([]);
   const [total, setTotal] = useState(0);
@@ -142,6 +161,8 @@ export default function LeadsExplorerPage() {
 
   // Modals
   const [cleanupModal, setCleanupModal] = useState<{
+    applied?: boolean;
+    error?: string;
     deleted_count: number;
     renamed_count: number;
     notes_deduped_count?: number;
@@ -161,6 +182,15 @@ export default function LeadsExplorerPage() {
     message: string;
     wa_url: string;
   } | null>(null);
+  const [rescrapeOpen, setRescrapeOpen] = useState(false);
+  const [rescrapeScope, setRescrapeScope] = useState<"issues" | "selected">("issues");
+  const [emailDraftBuyer, setEmailDraftBuyer] = useState<{
+    id: number;
+    company_name: string;
+    country: string;
+    email?: string;
+  } | null>(null);
+  const [bulkSendOpen, setBulkSendOpen] = useState(false);
   useBodyScrollLock(Boolean(selected || cleanupModal || dupModal || waModal));
 
   // Hydrate stored settings & URL query params
@@ -323,16 +353,27 @@ export default function LeadsExplorerPage() {
 
   const handleApplyCleanup = async () => {
     setCleanupBusy(true);
+    setCleanupModal((prev) => (prev ? { ...prev, error: undefined } : prev));
     try {
       const r = await cleanupNoisyBuyersApi(true, passcode);
-      setCleanupModal(null);
+      setCleanupModal({
+        applied: true,
+        deleted_count: r.deleted_count,
+        renamed_count: r.renamed_count,
+        notes_deduped_count: r.notes_deduped_count || 0,
+        contact_pages_cleaned: r.contact_pages_cleaned,
+        preview: [],
+        rename_preview: [],
+      });
       notify(
         `Cleaned DB: ${r.deleted_count} removed · ${r.renamed_count} renamed · ${r.notes_deduped_count || 0} notes deduped`,
         "success"
       );
-      void load();
+      await load();
     } catch (err) {
-      notify(err instanceof Error ? err.message : "Cleanup failed.", "error");
+      const msg = err instanceof Error ? err.message : "Cleanup failed.";
+      setCleanupModal((prev) => (prev ? { ...prev, error: msg } : prev));
+      notify(msg, "error");
     } finally {
       setCleanupBusy(false);
     }
@@ -408,7 +449,7 @@ export default function LeadsExplorerPage() {
   const health = stats?.health;
 
   return (
-    <main className="mx-auto max-w-7xl space-y-5 px-3.5 py-5 sm:px-6 lg:px-8">
+    <main className="mx-auto max-w-7xl space-y-5 overflow-x-hidden px-3.5 py-5 sm:px-6 lg:px-8">
       <PageHeader
         icon={Users}
         title="Leads Explorer"
@@ -421,6 +462,22 @@ export default function LeadsExplorerPage() {
         actions={
           <>
             <PasscodeInput value={passcode} onChange={setPasscode} placeholder="Passcode" />
+            <button
+              type="button"
+              onClick={() => {
+                setRescrapeScope("issues");
+                setRescrapeOpen(true);
+              }}
+              className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-teal-200 bg-teal-50 px-3 py-2 text-xs font-semibold text-[#0F766E] hover:bg-teal-100"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              Retry Issues
+              {health?.site_issues ? (
+                <span className="rounded-full bg-[#0F766E] px-1.5 py-0.5 text-[9.5px] font-bold text-white tabular-nums">
+                  {health.site_issues}
+                </span>
+              ) : null}
+            </button>
             <button
               type="button"
               onClick={() => void handleOpenDuplicates()}
@@ -453,11 +510,11 @@ export default function LeadsExplorerPage() {
       {loading && !stats ? (
         <KpiStripSkeleton count={6} />
       ) : stats ? (
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+        <KpiRibbon count={6}>
           <KpiCard
             label="Total Leads"
             value={stats.total_buyers}
-            sub="Click to view all"
+            sub="All in database"
             icon={Users}
             tone="navy"
             active={quickFilter === ""}
@@ -501,13 +558,13 @@ export default function LeadsExplorerPage() {
           <KpiCard
             label="Needs Review"
             value={(health?.noise_suspect ?? 0) + (health?.foreign_phone ?? 0) + (health?.email_typos ?? 0)}
-            sub={`${health?.foreign_phone ?? 0} foreign · ${health?.noise_suspect ?? 0} noise`}
+            sub={`${health?.site_issues ?? 0} site issues`}
             icon={AlertTriangle}
             tone="amber"
             active={quickFilter === "needs_review"}
             onClick={() => { setQuickFilter("needs_review"); setPage(1); }}
           />
-        </div>
+        </KpiRibbon>
       ) : null}
 
       {/* Saved Quick-Filter Chips */}
@@ -614,6 +671,23 @@ export default function LeadsExplorerPage() {
           <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
+              onClick={() => setBulkSendOpen(true)}
+              className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-2.5 py-1.5 font-semibold hover:bg-blue-500"
+            >
+              <MailPlus className="h-3.5 w-3.5" /> Bulk Send
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setRescrapeScope("selected");
+                setRescrapeOpen(true);
+              }}
+              className="inline-flex items-center gap-1 rounded-lg bg-[#0F766E] px-2.5 py-1.5 font-semibold hover:bg-[#0b5c56]"
+            >
+              <RefreshCw className="h-3.5 w-3.5" /> Re-scrape Selected
+            </button>
+            <button
+              type="button"
               onClick={() => void handleCopyBulkEmails()}
               className="inline-flex items-center gap-1 rounded-lg bg-white/15 px-2.5 py-1.5 font-medium hover:bg-white/25"
             >
@@ -667,7 +741,11 @@ export default function LeadsExplorerPage() {
           }
         />
       ) : (
-        <div className={`space-y-3 transition-opacity duration-150 ${loading ? "opacity-65" : "opacity-100"}`}>
+        <div
+          ref={tableTopRef}
+          style={{ overflowAnchor: "none" }}
+          className={`scroll-mt-20 space-y-3 transition-opacity duration-150 ${loading ? "opacity-65" : "opacity-100"}`}
+        >
           <div className="flex items-center justify-end">
             <RefreshingPill show={loading && items.length > 0} />
           </div>
@@ -698,7 +776,8 @@ export default function LeadsExplorerPage() {
                         <button
                           type="button"
                           onClick={() => void openDetail(b.id)}
-                          className="block truncate text-left text-xs font-bold text-[#1B365D] hover:underline"
+                          title={b.company_name}
+                          className="block w-full truncate text-left text-xs font-bold text-[#1B365D] hover:underline"
                         >
                           {b.company_name}
                         </button>
@@ -762,18 +841,39 @@ export default function LeadsExplorerPage() {
                         <CopyButton value={b.email} label="Copy" iconOnly title="Copy email" />
                       </div>
                     ) : null}
-                    {b.phone ? (
-                      <div className="flex items-center justify-between gap-2 rounded-lg bg-slate-50 px-2.5 py-1.5">
-                        <span className="truncate text-slate-700">{b.phone}</span>
-                        <CopyButton value={b.phone} iconOnly title="Copy phone" />
+                    {parsePhoneList(b.phone).map((ph) => (
+                      <div key={ph} className="flex items-center justify-between gap-2 rounded-lg bg-slate-50 px-2.5 py-1.5">
+                        <a
+                          href={`tel:${ph.replace(/[^\d+]/g, "")}`}
+                          className="inline-flex min-w-0 items-center gap-1.5 truncate text-slate-700 hover:text-[#0F766E] tabular-nums"
+                        >
+                          <Phone className="h-3 w-3 shrink-0 text-slate-400" />
+                          <span className="truncate">{ph}</span>
+                        </a>
+                        <CopyButton value={ph} iconOnly title={`Copy ${ph}`} toastMessage={`Copied ${ph}`} />
                       </div>
-                    ) : null}
+                    ))}
                   </div>
                 </div>
 
                 {/* Action Footer */}
-                <div className="mt-3 flex items-center justify-between gap-1.5 border-t border-slate-100 pt-2.5">
-                  <div className="flex items-center gap-1">
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-1.5 border-t border-slate-100 pt-2.5">
+                  <div className="flex flex-wrap items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setEmailDraftBuyer({
+                          id: b.id,
+                          company_name: b.company_name,
+                          country: b.country,
+                          email: b.email,
+                        })
+                      }
+                      className="inline-flex items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2 py-1 text-[10.5px] font-semibold text-[#1B365D] hover:bg-blue-100"
+                      title="Open default email draft (with AI Generate)"
+                    >
+                      <MailPlus className="h-3 w-3" /> Email Draft
+                    </button>
                     {b.whatsapp_url ? (
                       <button
                         type="button"
@@ -821,30 +921,30 @@ export default function LeadsExplorerPage() {
           {/* Desktop Table View */}
           <div className={viewMode === "table" ? "hidden overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xs md:block" : "hidden"}>
             <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
+              <table className="w-full min-w-[980px] table-fixed text-left text-xs">
                 <thead className="border-b border-slate-200 bg-slate-50 text-[10.5px] font-semibold uppercase tracking-wide text-slate-500">
                   <tr>
                     <th className="w-9 px-3 py-3">
                       <input type="checkbox" checked={allVisibleSelected} onChange={toggleAllVisible} className="h-3.5 w-3.5 accent-[#0F766E]" />
                     </th>
-                    <th className="px-3 py-3">
+                    <th className="w-[29%] px-3 py-3">
                       <button type="button" onClick={() => toggleSort("company_name")} className="inline-flex items-center gap-1 hover:text-slate-800">
                         Company <ArrowUpDown className="h-3 w-3" />
                       </button>
                     </th>
-                    <th className="px-3 py-3">
+                    <th className="w-[14%] px-3 py-3">
                       <button type="button" onClick={() => toggleSort("country")} className="inline-flex items-center gap-1 hover:text-slate-800">
                         Country <ArrowUpDown className="h-3 w-3" />
                       </button>
                     </th>
-                    <th className="px-3 py-3">Direct Contact Shortcuts</th>
-                    <th className="px-3 py-3">
+                    <th className="w-[27%] px-3 py-3">Direct Contact Shortcuts</th>
+                    <th className="w-[11%] px-3 py-3">
                       <button type="button" onClick={() => toggleSort("ml_fit_prob")} className="inline-flex items-center gap-1 hover:text-slate-800">
                         Score <ArrowUpDown className="h-3 w-3" />
                       </button>
                     </th>
-                    <th className="px-3 py-3">Status</th>
-                    <th className="px-3 py-3 text-right">Actions</th>
+                    <th className="w-[9%] px-3 py-3">Status</th>
+                    <th className="w-[10%] px-3 py-3 text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
@@ -862,24 +962,25 @@ export default function LeadsExplorerPage() {
                           className="mt-1 h-3.5 w-3.5 accent-[#0F766E]"
                         />
                       </td>
-                      <td className="px-3 py-3 align-top">
-                        <div className="flex items-start gap-2.5">
+                      <td className="overflow-hidden px-3 py-3 align-top">
+                        <div className="flex min-w-0 items-start gap-2.5">
                           <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#1B365D]/10 text-[10.5px] font-bold text-[#1B365D]">
                             {avatarInitials(b.company_name)}
                           </span>
-                          <div className="min-w-0 max-w-[260px]">
+                          <div className="min-w-0 flex-1 overflow-hidden">
                             <button
                               type="button"
                               onClick={() => void openDetail(b.id)}
-                              className="truncate text-left font-bold text-[#1B365D] hover:underline"
+                              title={b.company_name}
+                              className="block w-full truncate text-left font-bold text-[#1B365D] hover:underline"
                             >
                               {b.company_name}
                             </button>
                             <p className="truncate text-[10.5px] text-slate-500">{b.industry_sector}</p>
                             <div className="mt-1 flex flex-wrap items-center gap-1">
                               {b.website_url ? (
-                                <a href={b.website_url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-0.5 text-[10.5px] text-blue-700 hover:underline">
-                                  {b.website_label} <ExternalLink className="h-2.5 w-2.5" />
+                                <a href={b.website_url} target="_blank" rel="noreferrer" className="inline-flex max-w-full items-center gap-0.5 truncate text-[10.5px] text-blue-700 hover:underline">
+                                  <span className="truncate">{b.website_label}</span> <ExternalLink className="h-2.5 w-2.5 shrink-0" />
                                 </a>
                               ) : null}
                               {b.entity_verified ? (
@@ -937,13 +1038,18 @@ export default function LeadsExplorerPage() {
                             <p className="text-[10px] font-semibold text-rose-600">{b.email_typo_suggestion}</p>
                           ) : null}
                           <div className="flex flex-wrap items-center gap-1.5">
-                            {b.phone ? (
-                              <span className="inline-flex items-center gap-1 text-[10.5px] text-slate-600">
-                                <Phone className="h-2.5 w-2.5 text-slate-400" />
-                                {b.phone}
-                                <CopyButton value={b.phone} iconOnly title="Copy phone" />
+                            {parsePhoneList(b.phone).map((ph) => (
+                              <span
+                                key={ph}
+                                className="inline-flex items-center gap-1 rounded bg-slate-50 px-1.5 py-0.5 text-[10.5px] text-slate-700 tabular-nums"
+                              >
+                                <Phone className="h-2.5 w-2.5 shrink-0 text-slate-400" />
+                                <a href={`tel:${ph.replace(/[^\d+]/g, "")}`} className="hover:text-[#0F766E]">
+                                  {ph}
+                                </a>
+                                <CopyButton value={ph} iconOnly title={`Copy ${ph}`} toastMessage={`Copied ${ph}`} />
                               </span>
-                            ) : null}
+                            ))}
                             {b.whatsapp_url ? (
                               <button
                                 type="button"
@@ -979,7 +1085,22 @@ export default function LeadsExplorerPage() {
                         ) : null}
                       </td>
                       <td className="px-3 py-3 text-right align-top">
-                        <div className="inline-flex items-center gap-1">
+                        <div className="inline-flex items-center gap-0.5">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setEmailDraftBuyer({
+                                id: b.id,
+                                company_name: b.company_name,
+                                country: b.country,
+                                email: b.email,
+                              })
+                            }
+                            title="Open default email draft (with AI Generate)"
+                            className="rounded-md p-1.5 text-[#1B365D] transition hover:bg-blue-50 hover:text-[#0F766E]"
+                          >
+                            <MailPlus className="h-3.5 w-3.5" />
+                          </button>
                           <CopyButton
                             value={fullContactSnippet(b)}
                             iconOnly
@@ -1001,13 +1122,6 @@ export default function LeadsExplorerPage() {
                             className={`rounded-md p-1.5 transition ${b.human_label === "disqualified" ? "bg-rose-100 text-rose-700" : "text-slate-400 hover:bg-slate-100 hover:text-rose-700"}`}
                           >
                             <ThumbsDown className="h-3.5 w-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void openDetail(b.id)}
-                            className="rounded-md border border-slate-200 px-2 py-1 text-[10.5px] font-semibold text-[#1B365D] hover:bg-slate-100"
-                          >
-                            Open
                           </button>
                         </div>
                       </td>
@@ -1041,10 +1155,24 @@ export default function LeadsExplorerPage() {
               </select>
             </div>
             <div className="flex gap-2">
-              <button disabled={page <= 1} onClick={() => setPage((p) => p - 1)} className="rounded-lg border border-slate-200 bg-white px-3 py-1 font-medium hover:bg-slate-50 disabled:opacity-40">
+              <button
+                disabled={page <= 1}
+                onClick={() => {
+                  setPage((p) => p - 1);
+                  tableTopRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+                }}
+                className="rounded-lg border border-slate-200 bg-white px-3 py-1 font-medium hover:bg-slate-50 disabled:opacity-40"
+              >
                 Prev
               </button>
-              <button disabled={page >= pages} onClick={() => setPage((p) => p + 1)} className="rounded-lg border border-slate-200 bg-white px-3 py-1 font-medium hover:bg-slate-50 disabled:opacity-40">
+              <button
+                disabled={page >= pages}
+                onClick={() => {
+                  setPage((p) => p + 1);
+                  tableTopRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+                }}
+                className="rounded-lg border border-slate-200 bg-white px-3 py-1 font-medium hover:bg-slate-50 disabled:opacity-40"
+              >
                 Next
               </button>
             </div>
@@ -1093,6 +1221,20 @@ export default function LeadsExplorerPage() {
                 >
                   {enrichBusy ? <Loader2 className="h-3 w-3 animate-spin" /> : <ScanSearch className="h-3 w-3" />}
                   {selected.enrichment ? "Re-Research Site" : "AI Site Research"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setEmailDraftBuyer({
+                      id: selected.id,
+                      company_name: selected.company_name,
+                      country: selected.country,
+                      email: selected.email,
+                    })
+                  }
+                  className="inline-flex items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2 py-1 text-[11px] font-semibold text-[#1B365D] hover:bg-blue-100"
+                >
+                  <MailPlus className="h-3 w-3" /> Email Draft
                 </button>
                 {selected.whatsapp_url ? (
                   <button
@@ -1292,15 +1434,55 @@ export default function LeadsExplorerPage() {
           <div className="flex max-h-[85dvh] w-full max-w-2xl flex-col rounded-2xl border border-slate-200 bg-white shadow-2xl" onClick={(e) => e.stopPropagation()}>
             <div className="flex items-start justify-between border-b p-5">
               <div>
-                <h2 className="text-base font-bold text-slate-900">Noise &amp; Hygiene Cleanup Preview</h2>
+                <h2 className="text-base font-bold text-slate-900">
+                  {cleanupModal.applied ? "Cleanup Complete" : "Noise & Hygiene Cleanup Preview"}
+                </h2>
                 <p className="text-xs text-slate-500">
-                  Will remove <strong>{cleanupModal.deleted_count}</strong> noisy rows, fix <strong>{cleanupModal.renamed_count}</strong> SEO/HTML names, dedupe <strong>{cleanupModal.notes_deduped_count || 0}</strong> repeated note tags.
+                  {cleanupModal.applied ? (
+                    <>
+                      Successfully updated the database and refreshed the table.
+                    </>
+                  ) : (
+                    <>
+                      Will remove <strong>{cleanupModal.deleted_count}</strong> noisy rows, fix <strong>{cleanupModal.renamed_count}</strong> SEO/HTML names, dedupe <strong>{cleanupModal.notes_deduped_count || 0}</strong> repeated note tags.
+                    </>
+                  )}
                 </p>
               </div>
               <button type="button" onClick={() => setCleanupModal(null)} className="rounded p-1 hover:bg-slate-100"><X className="h-4 w-4" /></button>
             </div>
             <div className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain p-5 text-xs">
-              {cleanupModal.preview.length > 0 ? (
+              {cleanupModal.error ? (
+                <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-rose-700">
+                  <strong>Cleanup error:</strong> {cleanupModal.error}
+                </div>
+              ) : null}
+              {cleanupModal.applied ? (
+                <div className="space-y-3 rounded-xl border border-emerald-200 bg-emerald-50/70 p-4 text-emerald-900">
+                  <div className="flex items-center gap-2 text-sm font-bold">
+                    <CheckCircle2 className="h-5 w-5 text-emerald-600" />
+                    Database cleanup finished!
+                  </div>
+                  <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-4">
+                    <div className="rounded-lg bg-white p-2.5 text-center ring-1 ring-emerald-200/70">
+                      <p className="text-lg font-bold text-rose-600 tabular-nums">{cleanupModal.deleted_count}</p>
+                      <p className="text-[10px] text-slate-500">Removed</p>
+                    </div>
+                    <div className="rounded-lg bg-white p-2.5 text-center ring-1 ring-emerald-200/70">
+                      <p className="text-lg font-bold text-[#1B365D] tabular-nums">{cleanupModal.renamed_count}</p>
+                      <p className="text-[10px] text-slate-500">Renamed</p>
+                    </div>
+                    <div className="rounded-lg bg-white p-2.5 text-center ring-1 ring-emerald-200/70">
+                      <p className="text-lg font-bold text-[#0F766E] tabular-nums">{cleanupModal.notes_deduped_count || 0}</p>
+                      <p className="text-[10px] text-slate-500">Notes Deduped</p>
+                    </div>
+                    <div className="rounded-lg bg-white p-2.5 text-center ring-1 ring-emerald-200/70">
+                      <p className="text-lg font-bold text-slate-700 tabular-nums">{cleanupModal.contact_pages_cleaned}</p>
+                      <p className="text-[10px] text-slate-500">Bad Links Fixed</p>
+                    </div>
+                  </div>
+                </div>
+              ) : cleanupModal.preview.length > 0 ? (
                 <div>
                   <p className="mb-1.5 font-bold text-rose-700">Rows to Remove ({cleanupModal.deleted_count})</p>
                   <div className="space-y-1">
@@ -1330,15 +1512,35 @@ export default function LeadsExplorerPage() {
               ) : null}
             </div>
             <div className="flex justify-end gap-2 border-t p-4">
-              <button type="button" onClick={() => setCleanupModal(null)} className="rounded-lg border px-4 py-2 text-xs font-medium">Cancel</button>
-              <button
-                type="button"
-                disabled={cleanupBusy || (cleanupModal.deleted_count === 0 && cleanupModal.renamed_count === 0 && (cleanupModal.notes_deduped_count || 0) === 0)}
-                onClick={() => void handleApplyCleanup()}
-                className="rounded-lg bg-rose-600 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-45"
-              >
-                {cleanupBusy ? "Applying…" : "Apply Cleanup"}
-              </button>
+              {cleanupModal.applied ? (
+                <button
+                  type="button"
+                  onClick={() => setCleanupModal(null)}
+                  className="rounded-lg bg-[#0F766E] px-5 py-2 text-xs font-semibold text-white hover:bg-[#0b5c56]"
+                >
+                  Done
+                </button>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    disabled={cleanupBusy}
+                    onClick={() => setCleanupModal(null)}
+                    className="rounded-lg border px-4 py-2 text-xs font-medium disabled:opacity-50"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={cleanupBusy || (cleanupModal.deleted_count === 0 && cleanupModal.renamed_count === 0 && (cleanupModal.notes_deduped_count || 0) === 0)}
+                    onClick={() => void handleApplyCleanup()}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-45"
+                  >
+                    {cleanupBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
+                    {cleanupBusy ? "Applying…" : "Apply Cleanup"}
+                  </button>
+                </>
+              )}
             </div>
           </div>
         </div>
@@ -1413,6 +1615,31 @@ export default function LeadsExplorerPage() {
           </div>
         </div>
       ) : null}
+      <QuickEmailDraftModal
+        buyer={emailDraftBuyer}
+        onClose={() => setEmailDraftBuyer(null)}
+        onSent={() => void load()}
+      />
+      <BulkSendModal
+        open={bulkSendOpen}
+        buyers={items.filter((b) => selectedIds.includes(b.id))}
+        onClose={() => setBulkSendOpen(false)}
+        onComplete={() => void load()}
+      />
+      <RescrapeIssuesModal
+        open={rescrapeOpen}
+        passcode={passcode}
+        selectedIds={selectedIds}
+        initialScope={rescrapeScope}
+        issueCount={health?.site_issues}
+        onClose={() => setRescrapeOpen(false)}
+        onComplete={(summary) => {
+          if (summary) {
+            notify(`Re-scrape finished: ${summary.fixed} fixed, ${summary.sheets_updated} Sheet row(s) updated.`, "success");
+          }
+          void load();
+        }}
+      />
     </main>
   );
 }

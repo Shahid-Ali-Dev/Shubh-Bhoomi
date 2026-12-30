@@ -38,6 +38,7 @@ import {
   ChartCardSkeleton,
   EmptyState,
   KpiCard,
+  KpiRibbon,
   KpiStripSkeleton,
   ListRowsSkeleton,
   PageHeader,
@@ -267,12 +268,12 @@ export default function MarketsForecastPage() {
       {loading && !summary ? (
         <KpiStripSkeleton count={4} />
       ) : summary ? (
-        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <KpiRibbon count={4}>
           <KpiCard label="Addressable Imports" value={formatUsdCompact(summary.totalUsd)} sub={`${ranked.length} tracked markets`} icon={DollarSign} tone="navy" />
           <KpiCard label="Top Opportunity" value={summary.top.country} sub={`Index ${summary.top.metrics.opportunity_index} / 100`} icon={Award} tone="teal" />
           <KpiCard label="Fastest 3Y CAGR" value={summary.fastest.metrics.cagr_3y_pct !== null ? `${summary.fastest.metrics.cagr_3y_pct}%` : "—"} sub={summary.fastest.country} icon={TrendingUp} tone="emerald" />
           <KpiCard label="Avg India Share" value={`${summary.avgShare.toFixed(1)}%`} sub={`${summary.beatsCount}/${ranked.length} models beat naive`} icon={Globe2} tone="violet" />
-        </div>
+        </KpiRibbon>
       ) : null}
 
       {/* AI Trade Brief Card */}

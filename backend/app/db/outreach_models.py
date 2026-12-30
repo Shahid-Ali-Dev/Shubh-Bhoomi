@@ -33,7 +33,7 @@ class SenderProfile(Base):
     company_name: Mapped[str] = mapped_column(String(200), default="Shubh Bhoomi Exports")
     sender_name: Mapped[str] = mapped_column(String(160), default="Export Sales Team")
     sender_title: Mapped[str] = mapped_column(String(120), default="Export Manager")
-    sender_email: Mapped[str] = mapped_column(String(260), default="exports@example.com")
+    sender_email: Mapped[str] = mapped_column(String(260), default="")
     reply_to_email: Mapped[str] = mapped_column(String(260), default="")
     phone_whatsapp: Mapped[str] = mapped_column(String(80), default="")
     website_url: Mapped[str] = mapped_column(String(260), default="")

@@ -1,107 +1,107 @@
 {
   "status": "trained",
-  "trained_at": "2026-12-29 20:31 UTC",
+  "trained_at": "2026-12-30 11:43 UTC",
   "hs_code_scope": "all",
   "best_model": "logistic_regression",
   "cv_folds": 5,
-  "n_samples": 690,
-  "positive_rate": 0.4739,
+  "n_samples": 516,
+  "positive_rate": 0.7287,
   "label_source": "weak_supervision",
   "human_labels_count": 0,
   "best_metrics": {
     "model": "logistic_regression",
-    "roc_auc": 0.9993,
-    "pr_auc": 0.9992,
-    "f1": 0.9848,
+    "roc_auc": 0.9989,
+    "pr_auc": 0.9996,
+    "f1": 0.988,
     "precision_at_20": 1.0,
-    "brier_score": 0.0122
+    "brier_score": 0.0127
   },
   "model_comparison": [
     {
       "model": "logistic_regression",
-      "roc_auc": 0.9993,
-      "pr_auc": 0.9992,
-      "f1": 0.9848,
+      "roc_auc": 0.9989,
+      "pr_auc": 0.9996,
+      "f1": 0.988,
       "precision_at_20": 1.0,
-      "brier_score": 0.0122
+      "brier_score": 0.0127
     },
     {
       "model": "random_forest",
-      "roc_auc": 0.9946,
-      "pr_auc": 0.9933,
-      "f1": 0.9731,
+      "roc_auc": 0.9894,
+      "pr_auc": 0.9958,
+      "f1": 0.971,
       "precision_at_20": 1.0,
-      "brier_score": 0.0309
+      "brier_score": 0.0386
     },
     {
       "model": "gradient_boosting",
-      "roc_auc": 0.9993,
-      "pr_auc": 0.9992,
-      "f1": 0.9863,
+      "roc_auc": 0.9983,
+      "pr_auc": 0.9994,
+      "f1": 0.9855,
       "precision_at_20": 1.0,
-      "brier_score": 0.0117
+      "brier_score": 0.0147
     }
   ],
   "feature_importances": [
     {
       "feature": "foreign_phone_flag",
       "description": "Foreign phone dial code detected",
-      "importance": 0.2148
-    },
-    {
-      "feature": "has_email",
-      "description": "Direct email extracted",
-      "importance": 0.103
+      "importance": 0.1945
     },
     {
       "feature": "phone_matches_country",
       "description": "Phone dial code matches buyer HQ country",
-      "importance": 0.0789
+      "importance": 0.1023
+    },
+    {
+      "feature": "has_email",
+      "description": "Direct email extracted",
+      "importance": 0.094
     },
     {
       "feature": "bulk_coa_cue",
       "description": "Bulk/25kg/COA/SDS readiness cues",
-      "importance": 0.0676
+      "importance": 0.0931
     },
     {
       "feature": "diy_retail_cue",
       "description": "Small-pack / DIY / retail cues",
-      "importance": 0.0511
-    },
-    {
-      "feature": "has_phone",
-      "description": "Direct phone number found",
-      "importance": 0.0465
-    },
-    {
-      "feature": "product_match_cue",
-      "description": "Target product mentioned on website",
-      "importance": 0.0465
+      "importance": 0.0668
     },
     {
       "feature": "email_mx_invalid",
       "description": "Email domain failed DNS MX check",
-      "importance": 0.0434
-    },
-    {
-      "feature": "has_contact_page",
-      "description": "Dedicated contact page verified",
-      "importance": 0.042
+      "importance": 0.0545
     },
     {
       "feature": "email_domain_match",
       "description": "Email domain matches website domain",
-      "importance": 0.038
+      "importance": 0.0543
     },
     {
-      "feature": "is_verified_http",
-      "description": "Website returned HTTP 2xx/3xx",
-      "importance": 0.0348
+      "feature": "has_contact_page",
+      "description": "Dedicated contact page verified",
+      "importance": 0.0316
+    },
+    {
+      "feature": "product_match_cue",
+      "description": "Target product mentioned on website",
+      "importance": 0.0271
     },
     {
       "feature": "is_unreachable",
       "description": "Website unreachable or timed out",
-      "importance": 0.033
+      "importance": 0.0251
+    },
+    {
+      "feature": "sector_distributor",
+      "description": "Industrial chemical distributor",
+      "importance": 0.0246
+    },
+    {
+      "feature": "text_richness_log",
+      "description": "Extracted website text depth",
+      "importance": 0.0246
     }
   ],
   "feature_names": [

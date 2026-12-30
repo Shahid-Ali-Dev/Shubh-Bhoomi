@@ -28,6 +28,7 @@ import {
   ConfirmDialog,
   EmptyState,
   KpiCard,
+  KpiRibbon,
   KpiStripSkeleton,
   ListRowsSkeleton,
   PageHeader,
@@ -333,13 +334,13 @@ export default function InboxHistoryPage() {
       {loadingThreads && threads.length === 0 && totalCount === 0 ? (
         <KpiStripSkeleton count={5} />
       ) : (
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
-          <KpiCard label="Total Threads" value={totalCount} sub="Across all campaigns" icon={Mail} tone="navy" onClick={() => { setTab("threads"); setFilterStatus(""); }} />
-          <KpiCard label="Active / Waiting" value={activeCount} sub="Scheduled follow-ups" icon={Clock} tone="blue" onClick={() => { setTab("threads"); setFilterStatus("waiting_gap"); }} />
+        <KpiRibbon count={5}>
+          <KpiCard label="Total Threads" value={totalCount} sub="All campaigns" icon={Mail} tone="navy" onClick={() => { setTab("threads"); setFilterStatus(""); }} />
+          <KpiCard label="Active / Waiting" value={activeCount} sub="Follow-ups queued" icon={Clock} tone="blue" onClick={() => { setTab("threads"); setFilterStatus("waiting_gap"); }} />
           <KpiCard label="Replied" value={repliedCount} sub={totalCount ? `${Math.round((repliedCount / totalCount) * 100)}% rate` : "0%"} icon={MessageSquareReply} tone="emerald" onClick={() => { setTab("threads"); setFilterStatus("replied"); }} />
           <KpiCard label="Done 5/5" value={statusCounts.completed_no_reply || 0} sub="Auto-stopped" icon={History} tone="teal" onClick={() => { setTab("threads"); setFilterStatus("completed_no_reply"); }} />
-          <KpiCard label="Suppressed" value={suppression.length} sub="Emails & domains" icon={ShieldBan} tone="rose" onClick={() => setTab("suppression")} />
-        </div>
+          <KpiCard label="Suppressed" value={suppression.length} sub="Blocked list" icon={ShieldBan} tone="rose" onClick={() => setTab("suppression")} />
+        </KpiRibbon>
       )}
 
       {/* Main Workspace Tabs */}

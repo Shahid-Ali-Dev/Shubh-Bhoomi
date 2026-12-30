@@ -7,6 +7,7 @@ from typing import Dict, List, Optional
 from sqlalchemy import desc, func, select
 from sqlalchemy.orm import Session, selectinload
 
+from app.config import BREVO_SENDER_EMAIL
 from app.db.models import Buyer, MarketTimeseries
 from app.db.outreach_models import (
     EmailCampaign,
@@ -44,11 +45,29 @@ def _ensure_utc(dt: Optional[datetime]) -> Optional[datetime]:
     return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
 
 
+def is_placeholder_sender_email(email: str) -> bool:
+    em = (email or "").strip().lower()
+    return (not em) or em.endswith("@example.com") or em.endswith("@yourdomain.com")
+
+
+def resolve_sender_email(profile_email: str) -> str:
+    """Prefers a real saved profile email, falling back to BREVO_SENDER_EMAIL when blank or @example.com."""
+    prof_clean = (profile_email or "").strip()
+    if prof_clean and not is_placeholder_sender_email(prof_clean):
+        return prof_clean
+    return (BREVO_SENDER_EMAIL or "").strip()
+
+
 def get_or_create_sender_profile(db: Session) -> SenderProfile:
     prof = db.scalar(select(SenderProfile).order_by(SenderProfile.id.asc()).limit(1))
     if prof is None:
-        prof = SenderProfile()
+        prof = SenderProfile(sender_email=(BREVO_SENDER_EMAIL or "").strip())
         db.add(prof)
+        db.commit()
+        db.refresh(prof)
+    elif is_placeholder_sender_email(prof.sender_email) and BREVO_SENDER_EMAIL:
+        # Auto-heal legacy "exports@example.com" rows so .env BREVO_SENDER_EMAIL is caught immediately
+        prof.sender_email = BREVO_SENDER_EMAIL.strip()
         db.commit()
         db.refresh(prof)
     return prof

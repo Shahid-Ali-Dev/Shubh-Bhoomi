@@ -64,6 +64,20 @@ NOISE_DOMAINS = {
     "aozunchem.com", "drashtichemical.com", "aethonchemicals.com", "rushikainternational.com",
     "pciplindia.com", "envtekasia.com", "innovawatertreatment.com", "chemtradeasia.com",
     "atamanchemicals.com", "istaykimya.com", "causticflakes.com", "camachem.com",
+    # Additional directories, news, research, museums, templates & exporters seen in live runs
+    "furtherafrica.com", "zoomtanzania.net", "xirancosmetics.com", "sagaciresearch.com",
+    "chemdmart.com", "wordpress.com", "adfaxmagazine.co.tz", "ichgcp.net", "trtafrika.com",
+    "tanzaniainvest.com", "keonline.biz", "business.co.ke", "business.co.za", "agenda.ke",
+    "businessdailyafrica.com", "b2bhint.com", "seattletimes.com", "guardian.ng",
+    "buymybusiness.com.ng", "ng-check.com", "leadership.ng", "glassdoor.com", "all.biz",
+    "clarifiedby.diligenciagroup.com", "wetinuneed.com", "collection.sciencemuseumgroup.org.uk",
+    "millingmea.com", "doinggroup.com", "ventureradar.com", "innovationbridge.info",
+    "apparelnbags.com", "hp.com", "knowde.com", "matilogistics.com", "free.globalimporter.net",
+    "globalimporter.net", "investinegypt.gov.eg", "balotrade.com", "nigeriayponline.com",
+    "nwaba.ng", "functionalproducts.com", "swadeshinternational.com", "jayvirorganics.com",
+    "fusiontechint.com", "technogenenterprise.com", "vertexchempharmacorporation.com",
+    "gobalchemicalsplus.com", "innovacorporate.com", "rmgchem.com", "vasudevchemopharma.com",
+    "kaneara.com", "stellar-exports.com", "gulfchlorine.com", "itac.org.za", "scnet.co.za",
 }
 
 KNOWN_EXPORTER_RE = re.compile(
@@ -136,7 +150,15 @@ BAD_COMPANY_NAMES = {
     "home", "index", "welcome", "about", "about us", "contact", "contact us",
     "products", "services", "shop", "store", "buy", "caustic soda", "sodium hydroxide",
     "borax", "gum arabic", "chemical", "chemicals", "suppliers", "distributors",
+    "create next app", "my store", "app", "loading", "untitled", "default",
+    "403", "403 forbidden", "403 access denied", "access denied", "just a moment",
 }
+JUNK_LIVE_BRAND_RE = re.compile(
+    r"(?:create\s+next\s+app|^my\s+store$|^app$|just\s+a\s+moment|"
+    r"access\s+denied|403\s+forbidden|7factory|responsive\s+industry|"
+    r"elementor\s+page|page\s+not\s+found|domain\s+for\s+sale|attention\s+required)",
+    re.I,
+)
 SPLIT_TITLE_RE = re.compile(r"\s*(?:\||—|–|•|::|\s+-\s+|\s+:\s+)\s*")
 INLINE_EMAIL_RE = re.compile(r"\b[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,10}\b")
 
@@ -170,7 +192,11 @@ def humanize_domain_name(url: str) -> str:
 SEO_TITLE_RE = re.compile(
     r"^(?:caustic\s+soda|sodium\s+hydroxide|buy\s+|best\s+|leading\s+|largest\s+|"
     r"working\s+at\s+|companies\s+for\s+|chemicals\s+for\s+|25\s*kg\s+|50\s*kg\s+|"
-    r"industrial\s+(?:&\s+specialty\s+)?chemical\s+supplier\s+in\b)|market\s+overview",
+    r"supplier\s+of\s+|suppliers?\s+of\s+|cleaning\s+chemicals?\s*:|"
+    r"detergent\s+grade\s+in\s+|soaps?\s*&\s*detergents?\s+raw\s+materials?|"
+    r"construction,\s*engineering\s*&\s*supply|"
+    r"industrial\s+(?:&\s+specialty\s+)?chemicals?\s*(?:&|supplier|\bin\b)|"
+    r"industrial\s+chemical\s+supplier\s+in\b)|market\s+overview",
     re.I,
 )
 

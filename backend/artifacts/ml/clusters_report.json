@@ -1,38 +1,79 @@
 {
   "status": "ok",
-  "generated_at": "2026-12-29 20:32 UTC",
+  "generated_at": "2026-12-30 11:53 UTC",
   "hs_code_scope": "all",
-  "n_buyers": 690,
+  "n_buyers": 516,
   "n_clusters": 6,
-  "silhouette_score": 0.1789,
+  "silhouette_score": 0.1607,
   "clusters": [
     {
       "cluster_id": 1,
+      "label": "Bulk \u00b7 Chemical \u00b7 Chemical Distributor",
+      "top_keywords": [
+        "bulk",
+        "chemical",
+        "chemical distributor",
+        "bulk chemical",
+        "bulk coa"
+      ],
+      "count": 153,
+      "countries": {
+        "South Africa": 46,
+        "Egypt": 41,
+        "Kenya": 30,
+        "Nigeria": 21,
+        "Tanzania": 15
+      },
+      "sample_companies": [
+        {
+          "id": 2,
+          "company_name": "Roychem Industries Limited",
+          "country": "Nigeria"
+        },
+        {
+          "id": 9,
+          "company_name": "SA Chem Laboratory",
+          "country": "South Africa"
+        },
+        {
+          "id": 12,
+          "company_name": "Our Chemicals at Prochem Trading LTD",
+          "country": "Tanzania"
+        },
+        {
+          "id": 4,
+          "company_name": "Istabaraq Industrial Chemicals",
+          "country": "Nigeria"
+        },
+        {
+          "id": 13,
+          "company_name": "KENROM CHEMICALS (T) LTD Your Trusted Partner for ...",
+          "country": "Tanzania"
+        }
+      ]
+    },
+    {
+      "cluster_id": 0,
       "label": "Distributor \u00b7 Industrial \u00b7 Buyer",
       "top_keywords": [
         "distributor",
         "industrial",
         "buyer",
         "buyer distributor",
-        "chemical"
+        "industrial buyer"
       ],
-      "count": 269,
+      "count": 150,
       "countries": {
-        "South Africa": 74,
-        "Nigeria": 59,
-        "Kenya": 50,
-        "Tanzania": 47,
-        "Egypt": 39
+        "South Africa": 42,
+        "Nigeria": 33,
+        "Egypt": 28,
+        "Tanzania": 27,
+        "Kenya": 20
       },
       "sample_companies": [
         {
-          "id": 89,
-          "company_name": "SA Paper Mills",
-          "country": "South Africa"
-        },
-        {
-          "id": 13,
-          "company_name": "KENROM CHEMICALS (T) LTD Your Trusted Partner for ...",
+          "id": 7,
+          "company_name": "Coriaum Chemicals and Lab Products",
           "country": "Tanzania"
         },
         {
@@ -41,34 +82,39 @@
           "country": "Tanzania"
         },
         {
-          "id": 32,
-          "company_name": "General Commence",
+          "id": 41,
+          "company_name": "RR Chemicals",
           "country": "South Africa"
         },
         {
-          "id": 33,
-          "company_name": "UNICA Textiles: Textile Manufacturers",
+          "id": 42,
+          "company_name": "JMV Textiles: Knitted Fabric Manufacturer in Durban, KZN",
+          "country": "South Africa"
+        },
+        {
+          "id": 44,
+          "company_name": "Africa Cleaning Supplies",
           "country": "South Africa"
         }
       ]
     },
     {
-      "cluster_id": 4,
-      "label": "Bulk \u00b7 Coa Ready \u00b7 Ready",
+      "cluster_id": 3,
+      "label": "Soap \u00b7 Soap Detergent \u00b7 Detergent",
       "top_keywords": [
-        "bulk",
-        "coa ready",
-        "ready",
-        "coa",
-        "bulk coa"
+        "soap",
+        "soap detergent",
+        "detergent",
+        "detergent manufacturer",
+        "manufacturer"
       ],
-      "count": 166,
+      "count": 67,
       "countries": {
-        "Egypt": 52,
-        "South Africa": 42,
-        "Nigeria": 28,
-        "Tanzania": 27,
-        "Kenya": 17
+        "Kenya": 16,
+        "Nigeria": 14,
+        "Egypt": 14,
+        "South Africa": 12,
+        "Tanzania": 11
       },
       "sample_companies": [
         {
@@ -77,95 +123,95 @@
           "country": "Nigeria"
         },
         {
-          "id": 2,
-          "company_name": "Roychem Industries Limited",
-          "country": "Nigeria"
-        },
-        {
-          "id": 4,
-          "company_name": "Istabaraq Industrial Chemicals",
-          "country": "Nigeria"
-        },
-        {
-          "id": 5,
-          "company_name": "Lake Zone Chemical Limited",
-          "country": "Tanzania"
-        },
-        {
-          "id": 8,
-          "company_name": "Nwans Chemicals",
-          "country": "South Africa"
-        }
-      ]
-    },
-    {
-      "cluster_id": 3,
-      "label": "Soap \u00b7 Detergent \u00b7 Soap Detergent",
-      "top_keywords": [
-        "soap",
-        "detergent",
-        "soap detergent",
-        "detergent manufacturer",
-        "manufacturer"
-      ],
-      "count": 95,
-      "countries": {
-        "Nigeria": 24,
-        "Kenya": 24,
-        "Egypt": 17,
-        "Tanzania": 16,
-        "South Africa": 14
-      },
-      "sample_companies": [
-        {
           "id": 49,
           "company_name": "Africaglobalpackaging",
           "country": "South Africa"
         },
         {
-          "id": 281,
-          "company_name": "Soap Factory",
+          "id": 91,
+          "company_name": "Refinednaturals",
           "country": "South Africa"
         },
         {
-          "id": 322,
-          "company_name": "Wholesale FMCG & Baby Diapers Tanzania",
+          "id": 40,
+          "company_name": "Richbay Chemicals",
+          "country": "South Africa"
+        },
+        {
+          "id": 111,
+          "company_name": "Mamuda Care",
+          "country": "Nigeria"
+        }
+      ]
+    },
+    {
+      "cluster_id": 4,
+      "label": "Hq \u00b7 Verify \u00b7 Phone",
+      "top_keywords": [
+        "hq",
+        "verify",
+        "phone",
+        "foreign phone",
+        "verify hq"
+      ],
+      "count": 60,
+      "countries": {
+        "Tanzania": 18,
+        "South Africa": 15,
+        "Nigeria": 10,
+        "Egypt": 9,
+        "Kenya": 8
+      },
+      "sample_companies": [
+        {
+          "id": 20,
+          "company_name": "Fortune Emirates",
           "country": "Tanzania"
         },
         {
-          "id": 65,
-          "company_name": "Cormart Nigeria",
-          "country": "Nigeria"
+          "id": 70,
+          "company_name": "Noks Industrial Systems",
+          "country": "Tanzania"
         },
         {
-          "id": 91,
-          "company_name": "Refinednaturals",
+          "id": 94,
+          "company_name": "Ochnology Solution Private Limited",
+          "country": "South Africa"
+        },
+        {
+          "id": 96,
+          "company_name": "Veeranshchemicals",
+          "country": "South Africa"
+        },
+        {
+          "id": 97,
+          "company_name": "Chemtrade International Corporation",
           "country": "South Africa"
         }
       ]
     },
     {
-      "cluster_id": 0,
-      "label": "Oil \u00b7 Edible \u00b7 Refinery",
+      "cluster_id": 2,
+      "label": "Oil \u00b7 Edible \u00b7 Edible Oil",
       "top_keywords": [
         "oil",
         "edible",
-        "refinery",
         "edible oil",
+        "refinery",
         "oil refinery"
       ],
-      "count": 69,
+      "count": 43,
       "countries": {
-        "Nigeria": 21,
-        "Tanzania": 19,
-        "South Africa": 12,
-        "Kenya": 10,
-        "Egypt": 7
+        "Nigeria": 13,
+        "Tanzania": 10,
+        "South Africa": 7,
+        "Egypt": 7,
+        "Kenya": 6
       },
       "sample_companies": [
         {
           "id": 6,
-          "company_name": "METL (Mohammed Enterprises Tanzania Limited) - East Coast Oils and Fats",
+          "company_name": "METL (Mohammed Enterprises Tanzania Limited)",
           "country": "Tanzania"
         },
         {
@@ -184,14 +230,14 @@
           "country": "Tanzania"
         },
         {
-          "id": 358,
-          "company_name": "Murzah Oil Mills Limited",
-          "country": "Tanzania"
+          "id": 112,
+          "company_name": "Nosak Group",
+          "country": "Nigeria"
         }
       ]
     },
     {
-      "cluster_id": 2,
+      "cluster_id": 5,
       "label": "Water \u00b7 Water Treatment \u00b7 Treatment",
       "top_keywords": [
         "water",
@@ -200,13 +246,13 @@
         "mining",
         "treatment mining"
       ],
-      "count": 53,
+      "count": 43,
       "countries": {
-        "Egypt": 17,
-        "Tanzania": 13,
-        "South Africa": 12,
+        "South Africa": 13,
+        "Tanzania": 10,
+        "Egypt": 10,
         "Kenya": 7,
-        "Nigeria": 4
+        "Nigeria": 3
       },
       "sample_companies": [
         {
@@ -225,60 +271,14 @@
           "country": "South Africa"
         },
         {
-          "id": 34,
-          "company_name": "Micronized",
-          "country": "South Africa"
-        },
-        {
-          "id": 21,
-          "company_name": "Mining Chemicals South Africa",
-          "country": "South Africa"
-        }
-      ]
-    },
-    {
-      "cluster_id": 5,
-      "label": "Beverage Pharma \u00b7 Beverage \u00b7 Food Beverage",
-      "top_keywords": [
-        "beverage pharma",
-        "beverage",
-        "food beverage",
-        "pharma",
-        "food"
-      ],
-      "count": 38,
-      "countries": {
-        "Egypt": 14,
-        "Tanzania": 7,
-        "Nigeria": 6,
-        "Kenya": 6,
-        "South Africa": 5
-      },
-      "sample_companies": [
-        {
-          "id": 314,
-          "company_name": "nebrix-limited",
-          "country": "Tanzania"
-        },
-        {
-          "id": 71,
-          "company_name": "Zumrut International Kimya - Supplier Petroleum Products",
-          "country": "Tanzania"
-        },
-        {
-          "id": 79,
-          "company_name": "Avon Basson Nigeria Limited",
+          "id": 3,
+          "company_name": "Mbatech Global Investment Limited",
           "country": "Nigeria"
         },
         {
-          "id": 196,
-          "company_name": "Kenya Association of Manufacturers",
-          "country": "Kenya"
-        },
-        {
-          "id": 202,
-          "company_name": "Packaging Machinery Manufacturer & Supplier in Kenya",
-          "country": "Kenya"
+          "id": 46,
+          "company_name": "Amanah Oil",
+          "country": "South Africa"
         }
       ]
     }

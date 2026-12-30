@@ -34,6 +34,48 @@ TAB_BUYERS = "2_Verified_Buyers"
 TAB_SOURCES = "3_Sources_Methodology"
 TAB_INSIGHTS = "4_AI_Insights"
 TAB_HISTORY = "5_Run_History"
+TAB_MANUAL_CHECK = "6_Manual_Check_Issues"
+
+BUYER_COL_WIDTHS = [215, 105, 210, 175, 165, 215, 165, 155, 115, 245, 215, 150]
+MANUAL_COL_WIDTHS = [215, 105, 210, 175, 165, 215, 165, 155, 115, 245, 215, 150, 210]
+
+
+def _classify_manual_issue(row: dict) -> str:
+    """Returns empty string if buyer is clean/verified with contact info, else a clear reason."""
+    status = strip_leading_sheet_quote(row.get("Website Status", "")).strip()
+    st_low = status.lower()
+    email = strip_leading_sheet_quote(row.get("Email", "")).strip()
+    phone = strip_leading_sheet_quote(row.get("Phone", "")).strip()
+    wa = strip_leading_sheet_quote(row.get("WhatsApp", "")).strip()
+    notes = strip_leading_sheet_quote(row.get("Buyer Fit / Notes", "")).strip().lower()
+
+    if "verified" not in st_low:
+        return status or "Unverified website"
+    if "foreign phone" in notes:
+        return "Foreign phone — verify local HQ"
+    if not email and not phone and not wa:
+        return "Verified site — missing email/phone/WA"
+    return ""
+
+
+def _split_verified_vs_manual(df_buyers: pd.DataFrame) -> Tuple[pd.DataFrame, pd.DataFrame]:
+    """Splits buyers DataFrame into (clean_verified_df, manual_check_issues_df)."""
+    if df_buyers is None or df_buyers.empty:
+        return pd.DataFrame(), pd.DataFrame()
+    verified_rows = []
+    manual_rows = []
+    for rec in df_buyers.to_dict(orient="records"):
+        reason = _classify_manual_issue(rec)
+        if reason:
+            row_copy = dict(rec)
+            row_copy["Issue Reason"] = reason
+            manual_rows.append(row_copy)
+        else:
+            verified_rows.append(rec)
+    df_ver = pd.DataFrame(verified_rows, columns=df_buyers.columns.tolist()) if verified_rows else pd.DataFrame(columns=df_buyers.columns.tolist())
+    manual_cols = [c for c in df_buyers.columns.tolist() if c != "Issue Reason"] + ["Issue Reason"]
+    df_man = pd.DataFrame(manual_rows, columns=manual_cols) if manual_rows else pd.DataFrame(columns=manual_cols)
+    return df_ver, df_man
 
 HISTORY_HEADERS = [
     "Run ID", "Timestamp (UTC)", "Product / HS Code", "Period", "Mode",
@@ -87,6 +129,60 @@ def _rgb(hex_color: str) -> dict:
     }
 
 
+def _escape_phone_for_sheet(val) -> str:
+    """Formats Phone cells as literal text starting with '+...' prefixed by apostrophe so Sheets never parses as formula or drops '+'."""
+    if val is None or (isinstance(val, float) and pd.isna(val)):
+        return ""
+    if isinstance(val, float) and val.is_integer():
+        raw = str(int(val))
+    else:
+        raw = str(val).strip()
+    raw = raw.lstrip("'").strip()
+    if not raw:
+        return ""
+    lines = []
+    for line in raw.replace("\r\n", "\n").split("\n"):
+        p = line.strip()
+        if not p:
+            continue
+        digits_only = "".join(ch for ch in p if ch.isdigit())
+        # Restore missing '+' if Google Sheets previously coerced the phone to a plain number
+        if not p.startswith("+") and p.replace(" ", "").isdigit() and 9 <= len(digits_only) <= 15:
+            p = "+" + p
+        lines.append(p)
+    joined = "\n".join(lines)
+    return "'" + joined if joined else ""
+
+
+def _preserve_sheet_cell(val, col_name: str):
+    """Safely re-writes a cell read via valueRenderOption='FORMULA' without turning phones into formulas."""
+    if val is None:
+        return ""
+    if col_name == "Phone":
+        return _escape_phone_for_sheet(val)
+    if isinstance(val, (int, float)):
+        return val
+    s = str(val).strip()
+    if not s:
+        return ""
+    if s.startswith("=HYPERLINK(") or s.startswith("=SUM("):
+        # Rebuild =HYPERLINK safely if possible so quotes/newlines never cause #ERROR!
+        if s.startswith("=HYPERLINK("):
+            lbl, u = parse_hyperlink_formula(s)
+            if u:
+                if col_name == "Email":
+                    return sheets_mailto_formula(lbl.removeprefix("mailto:"))
+                if col_name == "WhatsApp":
+                    return sheets_whatsapp_formula(lbl.removeprefix("WA · "))
+                return sheets_hyperlink(u, lbl)
+            return "'" + s.lstrip("=")
+        return s
+    # Re-apply apostrophe escaping (FORMULA render strips the leading ')
+    if s.startswith(("+", "-", "=", "@")):
+        return "'" + s
+    return s
+
+
 def _safe_sheets_value(v, col_name: str):
     url_labels = {
         "Primary API Endpoint": lambda u: "UN Comtrade JSON",
@@ -104,6 +200,8 @@ def _safe_sheets_value(v, col_name: str):
         return sheets_mailto_formula(raw)
     if col_name == "WhatsApp":
         return sheets_whatsapp_formula(raw)
+    if col_name == "Phone":
+        return _escape_phone_for_sheet(v)
 
     if isinstance(v, (int, float)):
         return v
@@ -477,6 +575,240 @@ def update_insights_tab_in_sheets(df_insights: pd.DataFrame) -> str:
     return sh.url
 
 
+def update_buyer_rows_in_sheets(records: List[dict]) -> dict:
+    """
+    Updates ONLY matching rows in 2_Verified_Buyers in place via a single batch_update.
+    Never clears or wipes the sheet, leaving healthy rows and other tabs untouched.
+    Matches by (canonical_domain, country) first, then (normalized_name, country).
+    """
+    import re
+
+    if not records:
+        return {"updated_rows": 0, "unmatched": 0, "sheet_url": ""}
+    if not is_sheets_configured():
+        return {"updated_rows": 0, "unmatched": len(records), "sheet_url": "", "skipped": "Sheets not configured"}
+
+    gc = get_gspread_client()
+    sh = open_spreadsheet(gc)
+    existing_titles = {ws.title for ws in sh.worksheets()}
+    target_tabs = [t for t in (TAB_BUYERS, TAB_MANUAL_CHECK) if t in existing_titles]
+    if not target_tabs:
+        return {"updated_rows": 0, "unmatched": len(records), "sheet_url": sh.url, "skipped": "No buyer tabs found"}
+
+    def _norm_name(s: str) -> str:
+        return re.sub(r"[^a-z0-9]+", "", (s or "").lower()).strip()
+
+    def _col_letter(n: int) -> str:
+        res = ""
+        while n > 0:
+            n, rem = divmod(n - 1, 26)
+            res = chr(65 + rem) + res
+        return res
+
+    # Index rows across both 2_Verified_Buyers and 6_Manual_Check_Issues
+    matched_ids = set()
+    total_matched = 0
+    for tab_name in target_tabs:
+        ws = sh.worksheet(tab_name)
+        vals = ws.get_values("A1:P1050", value_render_option="FORMULA")
+        if len(vals) < 2 or not vals[0]:
+            continue
+        headers = [str(h).strip() for h in vals[0]]
+        col_idx = {h: i for i, h in enumerate(headers)}
+        end_col = _col_letter(len(headers))
+        by_dom_country: Dict[Tuple[str, str], int] = {}
+        by_name_country: Dict[Tuple[str, str], int] = {}
+
+        for r_offset, row in enumerate(vals[1:], start=2):
+            def _cell(col_name: str, _row=row, _col_idx=col_idx) -> str:
+                idx = _col_idx.get(col_name)
+                return str(_row[idx]) if (idx is not None and idx < len(_row)) else ""
+
+            name_raw = strip_leading_sheet_quote(_cell("Company Name")).strip()
+            country_raw = strip_leading_sheet_quote(_cell("Country")).strip().lower()
+            _, site_url = parse_hyperlink_formula(_cell("Official Website"))
+            dom = domain_label(site_url).lower().removeprefix("www.") if site_url else ""
+            if dom and country_raw:
+                by_dom_country[(dom, country_raw)] = r_offset
+            if name_raw and country_raw:
+                by_name_country[(_norm_name(name_raw), country_raw)] = r_offset
+
+        updates = []
+        for idx_r, rec in enumerate(records):
+            if idx_r in matched_ids:
+                continue
+            country_l = str(rec.get("Country") or "").strip().lower()
+            dom = domain_label(str(rec.get("Official Website") or "")).lower().removeprefix("www.")
+            nn = _norm_name(str(rec.get("Company Name") or ""))
+            row_num = by_dom_country.get((dom, country_l)) if dom else None
+            if row_num is None and nn:
+                row_num = by_name_country.get((nn, country_l))
+            if row_num is None:
+                continue
+            matched_ids.add(idx_r)
+            rec_with_reason = dict(rec)
+            # Never overwrite an existing non-empty Company Name with blank
+            if not str(rec_with_reason.get("Company Name") or "").strip():
+                existing_name = strip_leading_sheet_quote(vals[row_num - 1][col_idx["Company Name"]]) if ("Company Name" in col_idx and col_idx["Company Name"] < len(vals[row_num - 1])) else ""
+                if existing_name.strip():
+                    rec_with_reason["Company Name"] = existing_name.strip()
+            if "Issue Reason" in headers and "Issue Reason" not in rec_with_reason:
+                rec_with_reason["Issue Reason"] = _classify_manual_issue(rec_with_reason)
+            row_values = [_safe_sheets_value(rec_with_reason.get(h, ""), h) for h in headers]
+            updates.append({"range": f"A{row_num}:{end_col}{row_num}", "values": [row_values]})
+            total_matched += 1
+
+        if updates:
+            ws.batch_update(updates, value_input_option="USER_ENTERED")
+
+    if total_matched:
+        invalidate_snapshot_cache()
+
+    return {"updated_rows": total_matched, "unmatched": len(records) - len(matched_ids), "sheet_url": sh.url}
+
+
+def organize_sheet_buyers_tabs() -> dict:
+    """
+    Moves all manual-check / issue rows out of 2_Verified_Buyers into 6_Manual_Check_Issues
+    (and promotes any now-VERIFIED rows with contacts from 6_Manual_Check_Issues back to
+    2_Verified_Buyers), preserving clickable =HYPERLINK/mailto/wa.me formulas and leaving
+    all other tabs untouched. Zero rows are lost.
+    """
+    import re
+
+    if not is_sheets_configured():
+        return {"skipped": "Google Sheets not configured", "verified_count": 0, "manual_count": 0}
+
+    gc = get_gspread_client()
+    sh = open_spreadsheet(gc)
+    existing_titles = {ws.title for ws in sh.worksheets()}
+
+    def _read_formula_dicts(title: str) -> Tuple[List[str], List[dict]]:
+        if title not in existing_titles:
+            return [], []
+        ws = sh.worksheet(title)
+        vals = ws.get_values("A1:P1050", value_render_option="FORMULA")
+        if len(vals) < 2 or not vals[0]:
+            return [], []
+        # Strip BOM / extra whitespace from headers so "Company Name" always maps cleanly
+        hdrs = [str(h).replace("\ufeff", "").strip() for h in vals[0]]
+        out = []
+        for row in vals[1:]:
+            if not any(str(c).strip() for c in row):
+                continue
+            out.append({hdrs[i]: (row[i] if i < len(row) else "") for i in range(len(hdrs)) if hdrs[i]})
+        return [h for h in hdrs if h], out
+
+    ver_headers, old_verified = _read_formula_dicts(TAB_BUYERS)
+    man_headers, old_manual = _read_formula_dicts(TAB_MANUAL_CHECK)
+    source_headers = ver_headers or man_headers
+    if not source_headers:
+        return {"verified_count": 0, "manual_count": 0, "moved_to_manual": 0, "moved_to_verified": 0, "sheet_url": sh.url}
+
+    base_headers = [h for h in source_headers if h != "Issue Reason"]
+    if "Company Name" not in base_headers:
+        base_headers.insert(0, "Company Name")
+    manual_headers = base_headers + ["Issue Reason"]
+
+    def _row_key(rec: dict) -> str:
+        _, site_u = parse_hyperlink_formula(rec.get("Official Website", ""))
+        dom = domain_label(site_u).lower().removeprefix("www.") if site_u else ""
+        cc = strip_leading_sheet_quote(rec.get("Country", "")).strip().lower()
+        name = re.sub(r"[^a-z0-9]+", "", strip_leading_sheet_quote(rec.get("Company Name", "")).lower())
+        return f"{dom}|{cc}" if dom else f"n:{name}|{cc}"
+
+    def _ensure_company_name(rec: dict) -> dict:
+        out = dict(rec)
+        cur = strip_leading_sheet_quote(out.get("Company Name", "")).strip()
+        if not cur:
+            from app.services.smart_extractor import humanize_domain_name
+            _, site_u = parse_hyperlink_formula(out.get("Official Website", ""))
+            if not site_u:
+                _, site_u = parse_hyperlink_formula(out.get("Verification Source", ""))
+            if site_u:
+                out["Company Name"] = humanize_domain_name(site_u) or domain_label(site_u)
+        return out
+
+    def _merge_non_empty(prev_rec: dict, new_rec: dict) -> dict:
+        merged_rec = dict(prev_rec)
+        for k, v in new_rec.items():
+            # Never overwrite a populated Company Name or contact with a blank value
+            if str(v or "").strip() or not str(merged_rec.get(k, "") or "").strip():
+                merged_rec[k] = v
+        return _ensure_company_name(merged_rec)
+
+    def _raw_classify(rec: dict) -> str:
+        # Unwrap =HYPERLINK formulas for email/wa checks
+        em_label, _ = parse_hyperlink_formula(rec.get("Email", ""))
+        wa_label, _ = parse_hyperlink_formula(rec.get("WhatsApp", ""))
+        return _classify_manual_issue({
+            "Website Status": rec.get("Website Status", ""),
+            "Email": em_label,
+            "Phone": rec.get("Phone", ""),
+            "WhatsApp": wa_label,
+            "Buyer Fit / Notes": rec.get("Buyer Fit / Notes", ""),
+        })
+
+    # Combine without losing any row OR dropping Company Name / populated cells
+    merged: Dict[str, Tuple[str, dict]] = {}
+    for rec in old_manual:
+        k = _row_key(rec)
+        prev = merged.get(k)
+        merged[k] = ("manual", _merge_non_empty(prev[1], rec) if prev else _ensure_company_name(rec))
+    for rec in old_verified:
+        k = _row_key(rec)
+        prev = merged.get(k)
+        merged[k] = ("verified", _merge_non_empty(prev[1], rec) if prev else _ensure_company_name(rec))
+
+    new_verified_rows: List[List] = []
+    new_manual_rows: List[List] = []
+    moved_to_manual = 0
+    moved_to_verified = 0
+
+    for origin, rec in merged.values():
+        reason = _raw_classify(rec)
+        if reason:
+            if origin == "verified":
+                moved_to_manual += 1
+            row = [_preserve_sheet_cell(rec.get(h, ""), h) for h in base_headers] + [reason]
+            new_manual_rows.append(row)
+        else:
+            if origin == "manual":
+                moved_to_verified += 1
+            row = [_preserve_sheet_cell(rec.get(h, ""), h) for h in base_headers]
+            new_verified_rows.append(row)
+
+    def _write_raw_formula_tab(tab_name: str, headers: List[str], data_rows: List[List], widths: List[int], tab_hex: str):
+        try:
+            ws = sh.worksheet(tab_name)
+            ws.clear()
+        except gspread.WorksheetNotFound:
+            ws = sh.add_worksheet(title=tab_name, rows=max(120, len(data_rows) + 20), cols=max(14, len(headers) + 1))
+        rows = [headers] + data_rows
+        needed = len(rows) + 10
+        if ws.row_count < needed or ws.col_count < len(headers):
+            ws.resize(rows=max(ws.row_count, needed), cols=max(ws.col_count, len(headers)))
+        chunk_size = 250
+        for start in range(0, len(rows), chunk_size):
+            ws.update(range_name=f"A{start + 1}", values=rows[start : start + chunk_size], value_input_option="USER_ENTERED")
+        dummy_df = pd.DataFrame(data_rows, columns=headers) if data_rows else pd.DataFrame(columns=headers)
+        return (ws, dummy_df, widths, tab_hex, False)
+
+    metas = [
+        _write_raw_formula_tab(TAB_BUYERS, base_headers, new_verified_rows, BUYER_COL_WIDTHS[: len(base_headers)], "0F766E"),
+        _write_raw_formula_tab(TAB_MANUAL_CHECK, manual_headers, new_manual_rows, MANUAL_COL_WIDTHS[: len(manual_headers)], "D97706"),
+    ]
+    apply_google_sheets_formatting(sh, [m for m in metas if m and not m[1].empty])
+    invalidate_snapshot_cache()
+    return {
+        "verified_count": len(new_verified_rows),
+        "manual_count": len(new_manual_rows),
+        "moved_to_manual": moved_to_manual,
+        "moved_to_verified": moved_to_verified,
+        "sheet_url": sh.url,
+    }
+
+
 def sync_all_to_sheets(
     df_markets: pd.DataFrame,
     df_buyers: pd.DataFrame,
@@ -502,15 +834,20 @@ def sync_all_to_sheets(
         row_df = pd.DataFrame([[history_entry.get(h, "") for h in HISTORY_HEADERS]], columns=HISTORY_HEADERS)
         df_history = pd.concat([row_df, df_history], ignore_index=True).head(30)
 
+    capped_buyers = df_buyers.head(1000) if len(df_buyers) > 1000 else df_buyers
+    df_verified, df_manual = _split_verified_vs_manual(capped_buyers)
+
     tab_configs = [
         (TAB_MARKETS, df_markets, [130, 185, 310, 260, 320, 165], "1B365D", True),
-        (TAB_BUYERS, df_buyers.head(1000) if len(df_buyers) > 1000 else df_buyers, [215, 105, 210, 175, 165, 215, 165, 155, 115, 245, 215, 150], "0F766E", False),
+        (TAB_BUYERS, df_verified, BUYER_COL_WIDTHS, "0F766E", False),
         (TAB_SOURCES, df_sources, [240, 290, 190, 420], "475569", False),
     ]
     if df_insights is not None and not df_insights.empty:
         tab_configs.append((TAB_INSIGHTS, df_insights, [190, 165, 620], "6D28D9", False))
     if not df_history.empty:
         tab_configs.append((TAB_HISTORY, df_history, [120, 155, 220, 75, 130, 210, 145, 105, 120, 95, 95], "B45309", False))
+    if not df_manual.empty:
+        tab_configs.append((TAB_MANUAL_CHECK, df_manual, MANUAL_COL_WIDTHS, "D97706", False))
 
     tab_meta = []
     for tab_name, df, widths, tab_hex, has_total in tab_configs:

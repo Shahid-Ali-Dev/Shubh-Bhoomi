@@ -22,6 +22,7 @@ from app.services.llm import create_gemini_client, extract_buyers_with_fallback
 from app.services.search import search_web_snippets
 from app.utils import (
     clean_and_validate_url,
+    clean_extracted_email,
     decode_cf_email,
     domain_label,
     format_phone,
@@ -91,8 +92,9 @@ class SiteContactParser(HTMLParser):
             if low_href.startswith("mailto:"):
                 raw_em = unquote(href[7:].split("?")[0]).strip()
                 for part in re.split(r"[,;\s]+", raw_em):
-                    if is_valid_email(part):
-                        self.emails.append(part.lower())
+                    cleaned_em = clean_extracted_email(part)
+                    if is_valid_email(cleaned_em):
+                        self.emails.append(cleaned_em)
             elif low_href.startswith("tel:"):
                 self._add_phone(unquote(href[4:].split("?")[0]), "Tel")
             elif "wa.me/" in low_href or "api.whatsapp.com" in low_href:
@@ -135,8 +137,15 @@ class SiteContactParser(HTMLParser):
                 return
 
             path_low = urlparse(full_url).path.lower()
-            # Guard against false positives like /product-category/infrared-thermometers-non-contact/
-            if any(bad in path_low for bad in ("non-contact", "noncontact", "product-category", "/product/", "/products/", "/blog/", "/news/")):
+            # Guard against false positives like /product-category/infrared-thermometers-non-contact/, /careers/, /media-contact/
+            if any(
+                bad in path_low
+                for bad in (
+                    "non-contact", "noncontact", "product-category", "/product/", "/products/",
+                    "/blog/", "/news/", "/careers", "/career/", "/media-contact", "/press-contact",
+                    "/ap/signin", "/cdn-cgi/", "email-protection", "/wp-login", "/403",
+                )
+            ):
                 return
             is_contact_path = bool(re.search(r"(?:^|/|-)(?:contact|reach-us|get-in-touch|enquir|inquir|rfq)(?:$|/|-)", path_low))
             is_contact_anchor = bool(re.search(r"\b(?:contact(?:\s+us)?|reach\s+us|get\s+in\s+touch|enquir\w*|inquir\w*|request\s+(?:a\s+)?quote|rfq)\b", anchor))
@@ -152,6 +161,52 @@ class SiteContactParser(HTMLParser):
         return re.sub(r"\s+", " ", " ".join(self.text_parts)).strip()
 
 
+_JSON_EMAIL_RE = re.compile(
+    r'\\?"(?:email|e-mail|mail|contactEmail)\\?"\s*:\s*\\?"([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,10})\\?"',
+    re.I,
+)
+_JSON_PHONE_RE = re.compile(
+    r'\\?"(?:telephone|phone|whatsapp|mobile|contactNumber)\\?"\s*:\s*\\?"(\+?[\d\s().\-]{9,22})\\?"',
+    re.I,
+)
+_WA_URL_RE = re.compile(r"(?:wa\.me/|api\.whatsapp\.com/send\?[^\"'>\s]*phone=)(\+?\d{9,15})", re.I)
+
+
+def extract_structured_contacts(
+    html: str,
+    emails_out: List[str],
+    phones_out: Dict[str, str],
+    target_country: str = "",
+) -> None:
+    """
+    Extracts corporate emails, phone numbers, and WhatsApp links embedded inside
+    JSON-LD (<script type="application/ld+json">), Next.js escaped hydration JSON,
+    and inline scripts that HTMLParser's text mode skips.
+    """
+    if not html:
+        return
+    for raw_em in _JSON_EMAIL_RE.findall(html):
+        cleaned = clean_extracted_email(raw_em)
+        if is_valid_email(cleaned):
+            emails_out.append(cleaned)
+    for raw_ph in _JSON_PHONE_RE.findall(html):
+        digits = normalize_phone_digits(raw_ph, target_country)
+        if digits:
+            prev = phones_out.get(digits)
+            if prev is None:
+                phones_out[digits] = "Tel"
+            elif prev == "WA":
+                phones_out[digits] = "Tel/WA"
+    for raw_wa in _WA_URL_RE.findall(html):
+        digits = normalize_phone_digits(raw_wa, target_country)
+        if digits:
+            prev = phones_out.get(digits)
+            if prev is None:
+                phones_out[digits] = "WA"
+            elif prev == "Tel":
+                phones_out[digits] = "Tel/WA"
+
+
 def extract_contacts_from_plain_text(
     text: str,
     emails_out: List[str],
@@ -161,8 +216,9 @@ def extract_contacts_from_plain_text(
     if not text:
         return
     for em in re.findall(r"\b[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,10}\b", text):
-        if is_valid_email(em):
-            emails_out.append(em.lower())
+        cleaned = clean_extracted_email(em)
+        if is_valid_email(cleaned):
+            emails_out.append(cleaned)
     for ph in re.findall(r"\+\d{1,3}[\s\-]?(?:\(?\d{1,4}\)?[\s\-]?){2,4}\d{2,4}", text):
         digits = normalize_phone_digits(ph, target_country)
         if digits:

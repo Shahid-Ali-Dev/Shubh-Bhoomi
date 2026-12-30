@@ -1,7 +1,7 @@
 // frontend/components/BuyersTable.tsx
 "use client";
 
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import {
   ArrowUpDown,
   Check,
@@ -115,6 +115,7 @@ export default function BuyersTable({ buyers, onNotify, onVerifyWithAi }: Buyers
   const [pageSize, setPageSize] = useState<number>(() => loadPageSize());
   const [currentPage, setCurrentPage] = useState(1);
   const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
+  const tableTopRef = useRef<HTMLElement | null>(null);
 
   const rowKey = (b: BuyerRow) => `${b.company_name}__${b.country}`;
 
@@ -322,7 +323,7 @@ export default function BuyersTable({ buyers, onNotify, onVerifyWithAi }: Buyers
   }
 
   return (
-    <section className="rounded-xl border border-slate-200 bg-white shadow-xs">
+    <section ref={tableTopRef} style={{ overflowAnchor: "none" }} className="scroll-mt-20 rounded-xl border border-slate-200 bg-white shadow-xs">
       <div className="flex flex-col gap-3 border-b border-slate-200 p-4 sm:p-5 lg:flex-row lg:items-center lg:justify-between">
         <div>
           <div className="flex items-center gap-2">
@@ -864,27 +865,38 @@ export default function BuyersTable({ buyers, onNotify, onVerifyWithAi }: Buyers
                         </div>
                       ) : null}
                       {b.phone ? (
-                        <div className="flex items-start gap-1 text-slate-700 tabular-nums">
-                          <Phone className="mt-0.5 h-3 w-3 shrink-0 text-slate-400" />
-                          <span className="whitespace-pre-line">{b.phone}</span>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              copyText(
-                                b.phone.split("\n")[0],
-                                phoneKey,
-                                `Copied ${b.phone.split("\n")[0]}`
-                              )
-                            }
-                            title="Copy primary phone"
-                            className="mt-0.5 rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-                          >
-                            {copiedKey === phoneKey ? (
-                              <Check className="h-3 w-3 text-emerald-600" />
-                            ) : (
-                              <Copy className="h-3 w-3" />
-                            )}
-                          </button>
+                        <div className="space-y-1">
+                          {b.phone
+                            .split(/[\n,;|]+/)
+                            .flatMap((chunk) => chunk.split(/(?=\+\d{2,3}[\s-]?\d)/))
+                            .map((p) => p.trim())
+                            .filter((p) => p.replace(/\D/g, "").length >= 7)
+                            .map((ph, idx) => {
+                              const pKey = `${phoneKey}-${idx}`;
+                              return (
+                                <div key={pKey} className="flex items-center gap-1 text-slate-700 tabular-nums">
+                                  <Phone className="h-3 w-3 shrink-0 text-slate-400" />
+                                  <a
+                                    href={`tel:${ph.replace(/[^\d+]/g, "")}`}
+                                    className="hover:text-[#0F766E] hover:underline"
+                                  >
+                                    {ph}
+                                  </a>
+                                  <button
+                                    type="button"
+                                    onClick={() => copyText(ph, pKey, `Copied ${ph}`)}
+                                    title={`Copy ${ph}`}
+                                    className="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                                  >
+                                    {copiedKey === pKey ? (
+                                      <Check className="h-3 w-3 text-emerald-600" />
+                                    ) : (
+                                      <Copy className="h-3 w-3" />
+                                    )}
+                                  </button>
+                                </div>
+                              );
+                            })}
                         </div>
                       ) : null}
                       <div className="flex flex-wrap items-center gap-2">
@@ -1008,7 +1020,10 @@ export default function BuyersTable({ buyers, onNotify, onVerifyWithAi }: Buyers
             <button
               type="button"
               disabled={safePage <= 1}
-              onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+              onClick={() => {
+                setCurrentPage((p) => Math.max(1, p - 1));
+                tableTopRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+              }}
               className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-100 disabled:opacity-40"
             >
               Prev
@@ -1019,7 +1034,10 @@ export default function BuyersTable({ buyers, onNotify, onVerifyWithAi }: Buyers
             <button
               type="button"
               disabled={safePage >= totalPages}
-              onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+              onClick={() => {
+                setCurrentPage((p) => Math.min(totalPages, p + 1));
+                tableTopRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+              }}
               className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-100 disabled:opacity-40"
             >
               Next

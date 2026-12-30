@@ -690,6 +690,8 @@ def query_buyers_paginated(
             serialized = [x for x in serialized if x["is_noise_suspect"]]
         elif qf == "missing_email":
             serialized = [x for x in serialized if not x["email"]]
+        elif qf == "site_issues":
+            serialized = [x for x in serialized if "verified" not in (x.get("website_status") or "").lower()]
         elif qf == "unlabeled":
             serialized = [x for x in serialized if not x["human_label"]]
         elif qf == "bonus":
@@ -803,6 +805,7 @@ def get_buyer_stats(db: Session, hs_code: str = "") -> dict:
         "email_typos": 0,
         "whatsapp_only": 0,
         "missing_email": 0,
+        "site_issues": 0,
     }
     for b in all_rows:
         fl = compute_lead_flags(
@@ -832,6 +835,8 @@ def get_buyer_stats(db: Session, hs_code: str = "") -> dict:
             health["whatsapp_only"] += 1
         if not b.primary_email:
             health["missing_email"] += 1
+        if "verified" not in (b.website_status or "").lower():
+            health["site_issues"] += 1
 
     return {
         "total_buyers": total,
@@ -963,7 +968,7 @@ def save_ai_insight(db: Session, insights_dict: dict, model_used: str = "", job_
     return row
 
 
-def build_db_snapshot_payload(db: Session, hs_code: str = "", buyer_limit: int = 200) -> Optional[dict]:
+def build_db_snapshot_payload(db: Session, hs_code: str = "", buyer_limit: int = 1000) -> Optional[dict]:
     """Builds the exact SnapshotResponse shape expected by the Next.js frontend from Postgres/SQLite."""
     total_buyers_all = int(db.scalar(select(func.count(Buyer.id))) or 0)
     total_markets_all = int(db.scalar(select(func.count(MarketTimeseries.id))) or 0)
@@ -1036,11 +1041,18 @@ def build_db_snapshot_payload(db: Session, hs_code: str = "", buyer_limit: int =
 
     history = list_runs(db, limit=25)
     total_usd = sum(m["import_value_usd"] for m in markets)
-    total_buyers = int(db.scalar(select(func.count(Buyer.id)).where(Buyer.hs_code == active_hs)) or len(buyers))
-    verified_sites = sum(1 for b in buyers if "VERIFIED" in b["website_status"])
-    with_email = sum(1 for b in buyers if b["email"])
-    with_whatsapp = sum(1 for b in buyers if b["whatsapp_url"])
-    with_direct = sum(1 for b in buyers if b["email"] or b["phone"] or b["whatsapp_url"])
+    all_hs_buyers = db.scalars(select(Buyer).where(Buyer.hs_code == active_hs)).all()
+    if not all_hs_buyers:
+        all_hs_buyers = db.scalars(select(Buyer)).all()
+    total_buyers = len(all_hs_buyers)
+    verified_sites = sum(1 for b in all_hs_buyers if "VERIFIED" in (b.website_status or "").upper())
+    with_email = sum(1 for b in all_hs_buyers if (b.primary_email or "").strip())
+    with_whatsapp = sum(1 for b in all_hs_buyers if (b.primary_whatsapp or "").strip())
+    with_direct = sum(
+        1
+        for b in all_hs_buyers
+        if (b.primary_email or "").strip() or (b.primary_phone or "").strip() or (b.primary_whatsapp or "").strip()
+    )
     avg_india_share = round(
         sum(m["india_share_pct"] * m["import_value_usd"] for m in markets) / total_usd, 1
     ) if total_usd > 0 else 0.0

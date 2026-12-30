@@ -112,8 +112,16 @@ def parse_contact_person(email: str) -> Tuple[str, str]:
     if local_clean in GENERIC_LOCAL_PARTS or any(local_clean.startswith(g + ".") for g in ("info", "sales", "admin")):
         return "", "generic"
 
-    # Reject obvious company-domain gmail handles like "ugandachemical.com@gmail.com"
-    if any(k in local_clean for k in (".com", "chemical", "group", "ltd", "limited", "export", "trading", "supply", "care", "enterprise")):
+    # Reject obvious company-domain gmail handles like "ugandachemical.com@gmail.com" or "dumzchemz@gmail.com"
+    if any(
+        k in local_clean
+        for k in (
+            ".com", "chem", "group", "ltd", "limited", "export", "trading",
+            "supply", "care", "enterprise", "soap", "deterg", "oil", "mining",
+            "textile", "paper", "water", "agro", "pharma", "glass", "industr",
+            "global", "africa", "kenya", "nigeria", "tanzania", "egypt",
+        )
+    ):
         return "", "generic"
 
     # Dotted / underscored format: john.smith@ -> John

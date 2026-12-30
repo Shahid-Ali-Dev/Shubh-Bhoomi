@@ -1,29 +1,56 @@
 # backend/app/routers/buyers.py
+import asyncio
 import html as html_lib
+import json
+import re
+import time
+from datetime import datetime, timezone
 from typing import List, Literal, Optional
 
+import httpx
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.db.models import Buyer
+from app.config import (
+    BROWSER_HEADERS,
+    ENABLE_PLAYWRIGHT,
+    SCRAPER_CONNECT_TIMEOUT,
+    SCRAPER_MAX_CONCURRENCY,
+    SCRAPER_PER_DOMAIN_LIMIT,
+    SCRAPER_READ_TIMEOUT,
+    get_hs_preset,
+)
+from app.db.models import Buyer, BuyerContact
 from app.db.repository import (
+    _email_role_hint,
     get_buyer_detail,
     get_buyer_stats,
     get_duplicate_groups,
     query_buyers_paginated,
     serialize_buyer,
 )
-from app.db.session import get_db
+from app.db.session import SessionLocal, get_db
 from app.schemas import BuyerLabelRequest
+from app.services.async_scraper import (
+    DomainRateLimiter,
+    ScrapeTelemetry,
+    scrape_and_audit_buyer_async,
+)
 from app.services.outreach.personalization import (
     PLACEHOLDER_EMAILS,
     dedupe_notes,
     enrich_buyer_evidence,
 )
+from app.services.sheets import (
+    is_sheets_configured,
+    organize_sheet_buyers_tabs,
+    update_buyer_rows_in_sheets,
+)
 from app.services.smart_extractor import humanize_domain_name, is_noise_domain
-from app.utils import verify_demo_passcode
+from app.utils import is_valid_email, verify_demo_passcode
 
 router = APIRouter(prefix="/api/buyers", tags=["Buyers (DB)"])
 
@@ -41,6 +68,32 @@ class BuyerPatchRequest(BaseModel):
     primary_phone: Optional[str] = Field(default=None, max_length=180)
     primary_whatsapp: Optional[str] = Field(default=None, max_length=120)
     buyer_fit_notes: Optional[str] = Field(default=None, max_length=1200)
+
+
+class RescrapeIssuesRequest(BaseModel):
+    scope: Literal["issues", "unreachable", "bot_protected", "missing_contacts", "selected"] = "issues"
+    buyer_ids: Optional[List[int]] = Field(default=None, max_length=500)
+    hs_code: str = Field(default="")
+    sync_sheets: bool = True
+    move_issues_to_tab: bool = True
+    allow_playwright: bool = False
+    verify_mx: bool = True
+    check_robots: bool = True
+    max_items: int = Field(default=150, ge=1, le=500)
+
+
+@router.post("/sheets/organize")
+def organize_google_sheet_tabs(
+    x_demo_passcode: str = Header(default="", alias="X-Demo-Passcode"),
+):
+    """Moves all manual-check/issue rows into 6_Manual_Check_Issues and keeps 2_Verified_Buyers clean."""
+    verify_demo_passcode(x_demo_passcode)
+    if not is_sheets_configured():
+        raise HTTPException(status_code=503, detail="Google Sheets credentials are not configured.")
+    try:
+        return organize_sheet_buyers_tabs()
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Failed to organize Google Sheet tabs: {exc}")
 
 
 @router.get("")
@@ -181,6 +234,417 @@ def enrich_buyer_endpoint(
     return {"buyer_id": buyer.id, "enrichment": brief}
 
 
+def _select_rescrape_targets(db: Session, req: RescrapeIssuesRequest) -> List[Buyer]:
+    stmt = select(Buyer)
+    if req.hs_code:
+        stmt = stmt.where(Buyer.hs_code == req.hs_code)
+    if req.scope == "selected":
+        if not req.buyer_ids:
+            return []
+        stmt = stmt.where(Buyer.id.in_(req.buyer_ids))
+        return list(db.scalars(stmt).all())[: req.max_items]
+
+    rows = list(db.scalars(stmt.order_by(Buyer.id.asc())).all())
+    selected: List[Buyer] = []
+    for b in rows:
+        st = (b.website_status or "").lower()
+        has_url = bool((b.website_url or "").strip())
+        if req.scope == "issues":
+            match = has_url and "verified" not in st
+        elif req.scope == "unreachable":
+            match = has_url and any(k in st for k in ("unreachable", "timeout", "dns", "ssl", "http 5", "http 404", "http 400", "skipped"))
+        elif req.scope == "bot_protected":
+            match = has_url and any(k in st for k in ("bot-protected", "403", "406", "429", "401"))
+        elif req.scope == "missing_contacts":
+            match = has_url and not (b.primary_email or "").strip() and not (b.primary_phone or "").strip()
+        else:
+            match = False
+        if match:
+            selected.append(b)
+        if len(selected) >= req.max_items:
+            break
+    return selected
+
+
+def _apply_rescrape_to_buyer(db: Session, buyer: Buyer, scraped: dict) -> dict:
+    """Updates ONLY this buyer row in place, preserving valid contacts if a retry fails."""
+    old_status = buyer.website_status or ""
+    old_email = buyer.primary_email or ""
+    old_phone = buyer.primary_phone or ""
+
+    new_status = str(scraped.get("Website Status") or "").strip()
+    new_verified = "verified" in new_status.lower()
+    old_verified = "verified" in old_status.lower()
+
+    if new_status and (new_verified or not old_verified):
+        buyer.website_status = new_status
+        if scraped.get("_http_code") is not None:
+            buyer.http_code = int(scraped["_http_code"])
+    if scraped.get("Contact Page"):
+        buyer.contact_page_url = str(scraped["Contact Page"]).strip()
+    if scraped.get("Buyer Fit / Notes") and (new_verified or not old_verified):
+        buyer.buyer_fit_notes = dedupe_notes(str(scraped["Buyer Fit / Notes"]))
+    if scraped.get("_fit_score") is not None and (new_verified or not old_verified):
+        buyer.fit_score_rule = float(scraped["_fit_score"])
+
+    meta = dict(buyer.scrape_meta_json or {}) if isinstance(buyer.scrape_meta_json, dict) else {}
+    if isinstance(scraped.get("_scrape_meta"), dict):
+        meta.update(scraped["_scrape_meta"])
+    meta["last_rescraped_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    buyer.scrape_meta_json = meta
+
+    new_email = str(scraped.get("Email") or "").strip().lower()
+    new_phone = str(scraped.get("Phone") or "").strip()
+    new_wa = str(scraped.get("WhatsApp") or "").removeprefix("WA · ").strip()
+    mx_map = scraped.get("_mx_results") or {}
+
+    if new_email and is_valid_email(new_email):
+        if not buyer.primary_email or new_verified:
+            buyer.primary_email = new_email
+            if new_email in mx_map and mx_map[new_email].get("mx_valid") is not None:
+                buyer.primary_email_mx_valid = bool(mx_map[new_email]["mx_valid"])
+    if new_phone and (not buyer.primary_phone or new_verified):
+        buyer.primary_phone = new_phone
+    if new_wa and (not buyer.primary_whatsapp or new_verified):
+        buyer.primary_whatsapp = new_wa
+
+    # Merge any newly found BuyerContact rows without dropping existing ones
+    existing_keys = {
+        (c.contact_type, c.normalized_value)
+        for c in db.scalars(select(BuyerContact).where(BuyerContact.buyer_id == buyer.id)).all()
+    }
+    for em in dict.fromkeys(e.strip().lower() for e in (scraped.get("_all_emails") or []) if is_valid_email(e)):
+        if ("email", em) not in existing_keys:
+            mx_info = mx_map.get(em, {})
+            db.add(
+                BuyerContact(
+                    buyer_id=buyer.id,
+                    contact_type="email",
+                    value=em,
+                    normalized_value=em,
+                    role_hint=_email_role_hint(em),
+                    is_primary=(em == buyer.primary_email),
+                    mx_valid=mx_info.get("mx_valid"),
+                    mx_hosts=",".join(mx_info.get("mx_hosts", []))[:290],
+                    is_disposable=bool(mx_info.get("is_disposable", False)),
+                    confidence=float(mx_info.get("confidence", 0.7)),
+                )
+            )
+            existing_keys.add(("email", em))
+    for ph in dict.fromkeys(p.strip() for p in (scraped.get("_all_phones") or []) if p.strip()):
+        digits = re.sub(r"\D", "", ph)
+        if len(digits) >= 8 and ("phone", digits) not in existing_keys:
+            db.add(
+                BuyerContact(
+                    buyer_id=buyer.id,
+                    contact_type="phone",
+                    value=ph,
+                    normalized_value=digits,
+                    is_primary=(ph == new_phone),
+                    confidence=0.75,
+                )
+            )
+            existing_keys.add(("phone", digits))
+    if new_wa:
+        digits = re.sub(r"\D", "", new_wa)
+        if len(digits) >= 8 and ("whatsapp", digits) not in existing_keys:
+            db.add(
+                BuyerContact(
+                    buyer_id=buyer.id,
+                    contact_type="whatsapp",
+                    value=new_wa,
+                    normalized_value=digits,
+                    is_primary=True,
+                    confidence=0.8,
+                )
+            )
+
+    buyer.last_verified_at = datetime.now(timezone.utc)
+    ts_str = buyer.last_verified_at.strftime("%Y-%m-%d %H:%M UTC")
+    return {
+        "fixed": (not old_verified) and new_verified,
+        "new_email": bool(new_email and new_email != old_email),
+        "new_phone": bool(new_phone and new_phone != old_phone),
+        "old_status": old_status,
+        "new_status": buyer.website_status,
+        "email": buyer.primary_email,
+        "phone": buyer.primary_phone,
+        "sheet_row": {
+            "Company Name": buyer.company_name,
+            "Country": buyer.country,
+            "Industry Sector": buyer.industry_sector,
+            "Official Website": buyer.website_url,
+            "Website Status": buyer.website_status,
+            "Email": buyer.primary_email,
+            "Phone": buyer.primary_phone,
+            "WhatsApp": buyer.primary_whatsapp,
+            "Contact Page": buyer.contact_page_url,
+            "Buyer Fit / Notes": buyer.buyer_fit_notes,
+            "Verification Source": buyer.verification_source_url,
+            "Verified At": ts_str,
+        },
+    }
+
+
+@router.post("/rescrape-issues")
+async def rescrape_issue_buyers(
+    req: RescrapeIssuesRequest,
+    x_demo_passcode: str = Header(default="", alias="X-Demo-Passcode"),
+):
+    """
+    Streams NDJSON terminal logs while re-scraping ONLY problematic buyer websites,
+    updating matched DB rows in place, and optionally batch-updating ONLY those rows
+    in Google Sheets without wiping the sheet.
+    """
+    verify_demo_passcode(x_demo_passcode)
+
+    async def _stream():
+        def _emit(payload: dict) -> str:
+            return json.dumps(payload) + "\n"
+
+        t0 = time.perf_counter()
+        db = SessionLocal()
+        try:
+            targets = _select_rescrape_targets(db, req)
+            if not targets:
+                yield _emit({"type": "log", "level": "info", "line": f"No buyers matched scope='{req.scope}'. Nothing to re-scrape."})
+                yield _emit({"type": "done", "summary": {"total": 0, "fixed": 0, "new_emails": 0, "new_phones": 0, "still_failing": 0, "sheets_updated": 0, "elapsed_sec": 0.0}})
+                return
+
+            yield _emit({
+                "type": "start",
+                "total": len(targets),
+                "scope": req.scope,
+                "sync_sheets": req.sync_sheets,
+            })
+            yield _emit({
+                "type": "log",
+                "level": "info",
+                "line": f"[Start] Re-scraping {len(targets)} buyer website(s) (scope={req.scope}, mx={req.verify_mx}, sheets={req.sync_sheets})",
+            })
+
+            # Prepare lightweight work items detached from session
+            work_items = [
+                {
+                    "_buyer_id": b.id,
+                    "_hs_code": b.hs_code,
+                    "_old_status": b.website_status or "",
+                    "Company Name": b.company_name,
+                    "Country": b.country,
+                    "Industry Sector": b.industry_sector,
+                    "Official Website": b.website_url,
+                    "Verification Source": b.verification_source_url,
+                    "_extraction_method": "rescrape",
+                }
+                for b in targets
+            ]
+
+            queue: asyncio.Queue = asyncio.Queue()
+            fixed_count = 0
+            new_email_count = 0
+            new_phone_count = 0
+            still_fail_count = 0
+            sheet_rows_to_sync: List[dict] = []
+
+            telemetry = ScrapeTelemetry()
+            limiter = DomainRateLimiter(per_domain=SCRAPER_PER_DOMAIN_LIMIT)
+            sem = asyncio.Semaphore(max(1, min(8, SCRAPER_MAX_CONCURRENCY)))
+            use_pw = bool(req.allow_playwright and ENABLE_PLAYWRIGHT)
+            pw_sem = asyncio.Semaphore(2) if use_pw else None
+            limits = httpx.Limits(max_connections=20, max_keepalive_connections=10)
+
+            async def _worker(idx: int, item: dict, h2_c, h1_c, ns_c):
+                bid = item["_buyer_id"]
+                old_st = item["_old_status"]
+                hs_code = item["_hs_code"]
+                preset = get_hs_preset(hs_code)
+                kws = tuple(preset["product_keywords"])
+                async with sem:
+                    await queue.put({
+                        "type": "log",
+                        "level": "dim",
+                        "line": f"[{idx}/{len(work_items)}] Checking {item['Company Name']} ({item['Country']}) -> {item['Official Website']}",
+                    })
+                    try:
+                        scraped = await scrape_and_audit_buyer_async(
+                            buyer=dict(item),
+                            product_keywords=kws,
+                            client=h2_c,
+                            limiter=limiter,
+                            telemetry=telemetry,
+                            allow_playwright=use_pw,
+                            pw_sem=pw_sem,
+                            verify_mx=req.verify_mx,
+                            verify_gleif=False,
+                            check_robots=req.check_robots,
+                            h1_client=h1_c,
+                            nossl_client=ns_c,
+                        )
+                        await queue.put({"type": "_result", "buyer_id": bid, "scraped": scraped, "old_status": old_st})
+                    except Exception as exc:
+                        await queue.put({"type": "_error", "buyer_id": bid, "name": item["Company Name"], "err": str(exc)[:140]})
+
+            async def _runner():
+                async with httpx.AsyncClient(
+                    headers=BROWSER_HEADERS, http2=True, verify=True,
+                    timeout=httpx.Timeout(SCRAPER_READ_TIMEOUT, connect=SCRAPER_CONNECT_TIMEOUT), limits=limits,
+                ) as h2_c, httpx.AsyncClient(
+                    headers=BROWSER_HEADERS, http2=False, verify=True, follow_redirects=True,
+                    timeout=httpx.Timeout(SCRAPER_READ_TIMEOUT, connect=SCRAPER_CONNECT_TIMEOUT), limits=limits,
+                ) as h1_c, httpx.AsyncClient(
+                    headers=BROWSER_HEADERS, http2=False, verify=False, follow_redirects=True,
+                    timeout=httpx.Timeout(SCRAPER_READ_TIMEOUT, connect=SCRAPER_CONNECT_TIMEOUT), limits=limits,
+                ) as ns_c:
+                    await asyncio.gather(*(_worker(i + 1, it, h2_c, h1_c, ns_c) for i, it in enumerate(work_items)))
+                await queue.put({"type": "_finished"})
+
+            task = asyncio.create_task(_runner())
+            done_n = 0
+            while True:
+                msg = await queue.get()
+                mtype = msg.get("type")
+                if mtype == "_finished":
+                    break
+                if mtype == "log":
+                    yield _emit(msg)
+                elif mtype == "_error":
+                    done_n += 1
+                    still_fail_count += 1
+                    yield _emit({
+                        "type": "item",
+                        "done": done_n,
+                        "total": len(work_items),
+                        "level": "error",
+                        "line": f"   ✖ {msg['name']}: unexpected error ({msg['err']})",
+                    })
+                elif mtype == "_result":
+                    done_n += 1
+                    bid = msg["buyer_id"]
+                    scraped = msg["scraped"]
+                    buyer_obj = db.get(Buyer, bid)
+                    if not buyer_obj:
+                        continue
+                    outcome = _apply_rescrape_to_buyer(db, buyer_obj, scraped)
+                    db.commit()
+                    if outcome["fixed"]:
+                        fixed_count += 1
+                    if outcome["new_email"]:
+                        new_email_count += 1
+                    if outcome["new_phone"]:
+                        new_phone_count += 1
+                    if "verified" in (outcome["new_status"] or "").lower():
+                        level = "ok"
+                        badge = "✓ FIXED" if outcome["fixed"] else "✓ OK"
+                    else:
+                        still_fail_count += 1
+                        level = "warn"
+                        badge = "⚠ STILL"
+                    if (
+                        outcome["fixed"]
+                        or outcome["new_email"]
+                        or outcome["new_phone"]
+                        or (outcome["new_status"] or "") != (outcome["old_status"] or "")
+                    ):
+                        sheet_rows_to_sync.append(outcome["sheet_row"])
+                    reason = (scraped.get("_scrape_meta") or {}).get("reason", "")
+                    extras = []
+                    if outcome["new_email"]:
+                        extras.append(f"+email {outcome['email']}")
+                    if outcome["new_phone"]:
+                        extras.append("+phone")
+                    if reason and reason not in ("ok", "h1_fallback_ok"):
+                        extras.append(f"via {reason}")
+                    extra_str = f" ({', '.join(extras)})" if extras else ""
+                    yield _emit({
+                        "type": "item",
+                        "done": done_n,
+                        "total": len(work_items),
+                        "buyer_id": bid,
+                        "fixed": outcome["fixed"],
+                        "level": level,
+                        "line": f"   {badge} {buyer_obj.company_name}: {outcome['old_status'] or '—'} → {outcome['new_status']}{extra_str}",
+                    })
+
+            await task
+
+            sheets_result = {"updated_rows": 0, "unmatched": 0, "skipped": ""}
+            if req.sync_sheets and is_sheets_configured() and (sheet_rows_to_sync or req.move_issues_to_tab):
+                if sheet_rows_to_sync:
+                    yield _emit({
+                        "type": "log",
+                        "level": "info",
+                        "line": f"[Sheets] Updating {len(sheet_rows_to_sync)} changed row(s) in place...",
+                    })
+                    try:
+                        sheets_result = await asyncio.to_thread(update_buyer_rows_in_sheets, sheet_rows_to_sync)
+                        yield _emit({
+                            "type": "log",
+                            "level": "ok",
+                            "line": f"[Sheets] Updated {sheets_result.get('updated_rows', 0)} row(s) in place ({sheets_result.get('unmatched', 0)} unmatched).",
+                        })
+                    except Exception as exc:
+                        sheets_result = {"updated_rows": 0, "unmatched": len(sheet_rows_to_sync), "error": str(exc)[:140]}
+                        yield _emit({
+                            "type": "log",
+                            "level": "error",
+                            "line": f"[Sheets] Failed to update sheet rows: {str(exc)[:140]}",
+                        })
+                if req.move_issues_to_tab:
+                    yield _emit({
+                        "type": "log",
+                        "level": "info",
+                        "line": "[Sheets] Sorting clean verified buyers vs manual-check issues into separate tabs...",
+                    })
+                    try:
+                        org = await asyncio.to_thread(organize_sheet_buyers_tabs)
+                        yield _emit({
+                            "type": "log",
+                            "level": "ok",
+                            "line": (
+                                f"[Sheets] Tab sort complete: {org.get('verified_count', 0)} in 2_Verified_Buyers · "
+                                f"{org.get('manual_count', 0)} in 6_Manual_Check_Issues "
+                                f"(moved {org.get('moved_to_manual', 0)}→manual, {org.get('moved_to_verified', 0)}→verified)"
+                            ),
+                        })
+                    except Exception as exc:
+                        yield _emit({
+                            "type": "log",
+                            "level": "warn",
+                            "line": f"[Sheets] Could not sort tabs: {str(exc)[:140]}",
+                        })
+            elif req.sync_sheets and not is_sheets_configured():
+                yield _emit({
+                    "type": "log",
+                    "level": "dim",
+                    "line": "[Sheets] Not configured — database updated cleanly.",
+                })
+
+            elapsed = round(time.perf_counter() - t0, 1)
+            summary = {
+                "total": len(work_items),
+                "fixed": fixed_count,
+                "new_emails": new_email_count,
+                "new_phones": new_phone_count,
+                "still_failing": still_fail_count,
+                "sheets_updated": sheets_result.get("updated_rows", 0),
+                "elapsed_sec": elapsed,
+            }
+            yield _emit({
+                "type": "log",
+                "level": "ok",
+                "line": f"[Done] {fixed_count}/{len(work_items)} fixed · +{new_email_count} email(s) · +{new_phone_count} phone(s) · {sheets_result.get('updated_rows', 0)} Sheet row(s) updated in {elapsed}s",
+            })
+            yield _emit({"type": "done", "summary": summary})
+        finally:
+            db.close()
+
+    return StreamingResponse(
+        _stream(),
+        media_type="application/x-ndjson",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
 @router.post("/cleanup")
 def cleanup_noisy_buyers_endpoint(
     apply: bool = Query(default=False, description="Set true to delete noisy/unconfirmed rows & fix HTML entities."),
@@ -199,7 +663,10 @@ def cleanup_noisy_buyers_endpoint(
     rename_preview = []
 
     seo_bad_re = re.compile(
-        r"^(?:25\s*kg|50\s*kg|industrial\s+(?:&\s+specialty\s+)?chemical\s+supplier\s+in\b|"
+        r"^(?:25\s*kg|50\s*kg|supplier\s+of\s+|suppliers?\s+of\s+|cleaning\s+chemicals?\s*:|"
+        r"detergent\s+grade\s+in\s+|soaps?\s*&\s*detergents?\s+raw\s+materials?|"
+        r"construction,\s*engineering\s*&\s*supply|"
+        r"industrial\s+(?:&\s+specialty\s+)?chemicals?\s*(?:&|supplier|\bin\b)|"
         r"chemicals\s+for\s+water\s+treatment|largest\s+caustic|working\s+at\b|companies\s+for\b)",
         re.I,
     )
@@ -228,6 +695,10 @@ def cleanup_noisy_buyers_endpoint(
             candidate = humanize_domain_name(b.website_url)
             if candidate and len(candidate) >= 3:
                 new_name = candidate
+        if " - " in new_name and len(new_name) > 36:
+            head, tail = new_name.split(" - ", 1)
+            if len(head.strip()) >= 3 and len(tail.strip()) > 12:
+                new_name = head.strip()
         if " | " in new_name:
             parts = [p.strip() for p in new_name.split(" | ") if p.strip()]
             if len(parts) == 2 and parts[0].lower() in ("soap", "home", "products"):
@@ -253,6 +724,11 @@ def cleanup_noisy_buyers_endpoint(
                 b.contact_page_url = ""
 
     if apply:
+        deleted_ids = {d["id"] for d in to_delete}
+        if deleted_ids:
+            for b in buyers:
+                if b.potential_duplicate_of_id in deleted_ids:
+                    b.potential_duplicate_of_id = None
         db.commit()
 
     return {
