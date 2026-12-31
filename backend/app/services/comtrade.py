@@ -121,9 +121,15 @@ def _resolve_target_countries(
 def _hydrate_market_narrative(df: pd.DataFrame, hs_code: str, product_name: str) -> pd.DataFrame:
     if df.empty or "Country" not in df.columns:
         return df
-    col_val = "2024 Total Import Value (USD)"
-    if col_val in df.columns:
-        df[col_val] = df[col_val].apply(lambda x: round(parse_usd_value(x) or 0))
+    # Normalize legacy '2024 Total Import Value (USD)' or dynamic period column into neutral 'Total Import Value (USD)'
+    val_col = next((c for c in df.columns if "import value" in str(c).lower()), None)
+    if val_col and val_col != "Total Import Value (USD)":
+        df = df.rename(columns={val_col: "Total Import Value (USD)"})
+    sup_col = next((c for c in df.columns if "supplying countries" in str(c).lower()), None)
+    if sup_col and sup_col != "Top 3 Supplying Countries":
+        df = df.rename(columns={sup_col: "Top 3 Supplying Countries"})
+    if "Total Import Value (USD)" in df.columns:
+        df["Total Import Value (USD)"] = df["Total Import Value (USD)"].apply(lambda x: round(parse_usd_value(x) or 0))
     # Only overwrite narratives with preset prose for HS 281511 focus markets
     if hs_code == "281511":
         def fill_end_use(row):
@@ -220,8 +226,8 @@ def load_or_fetch_markets(
 
             rows.append({
                 "Country": name,
-                "2024 Total Import Value (USD)": round(world_total),
-                "Top 3 Supplying Countries (UN Comtrade 2024)": top_3_str,
+                "Total Import Value (USD)": round(world_total),
+                "Top 3 Supplying Countries": top_3_str,
                 "Key End-Use Industries": end_use,
                 "Why Strong Market for Shubh Bhoomi": market_fit,
                 "Primary API Endpoint": (

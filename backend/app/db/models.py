@@ -31,6 +31,7 @@ class HsProduct(Base):
     product_name: Mapped[str] = mapped_column(String(300), nullable=False)
     keywords_json: Mapped[list[str]] = mapped_column(JSON, default=list)
     sector_terms: Mapped[str] = mapped_column(String(300), default="")
+    google_sheet_id: Mapped[Optional[str]] = mapped_column(String(240), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 

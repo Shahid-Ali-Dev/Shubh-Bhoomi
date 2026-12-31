@@ -88,19 +88,43 @@ def market_demand_forecast(
 
 
 @router.get("/ml/status")
-def ml_status(db: Session = Depends(get_db)):
-    total_buyers = int(db.scalar(select(func.count(Buyer.id))) or 0)
-    human_labeled = int(
+def ml_status(
+    hs_code: str = Query(default="", description="Optional HS code scope for buyer counts (model metrics remain global)."),
+    db: Session = Depends(get_db),
+):
+    code = hs_code.strip()
+    global_total = int(db.scalar(select(func.count(Buyer.id))) or 0)
+    global_labeled = int(
         db.scalar(select(func.count(Buyer.id)).where(Buyer.human_label.is_not(None))) or 0
     )
-    ml_scored = int(
+    global_scored = int(
         db.scalar(select(func.count(Buyer.id)).where(Buyer.ml_fit_prob.is_not(None))) or 0
     )
+
+    if code:
+        total_buyers = int(
+            db.scalar(select(func.count(Buyer.id)).where(Buyer.hs_code == code)) or 0
+        )
+        human_labeled = int(
+            db.scalar(select(func.count(Buyer.id)).where(Buyer.hs_code == code, Buyer.human_label.is_not(None))) or 0
+        )
+        ml_scored = int(
+            db.scalar(select(func.count(Buyer.id)).where(Buyer.hs_code == code, Buyer.ml_fit_prob.is_not(None))) or 0
+        )
+    else:
+        total_buyers = global_total
+        human_labeled = global_labeled
+        ml_scored = global_scored
+
     reg = load_ml_metrics()
     return {
+        "scope_hs_code": code,
         "total_buyers": total_buyers,
         "human_labeled_count": human_labeled,
         "ml_scored_count": ml_scored,
+        "global_total_buyers": global_total,
+        "global_human_labeled_count": global_labeled,
+        "global_ml_scored_count": global_scored,
         "human_label_threshold": 40,
         **reg,
     }

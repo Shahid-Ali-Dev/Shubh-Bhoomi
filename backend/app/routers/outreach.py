@@ -52,6 +52,7 @@ from app.services.outreach.sequence_engine import (
     approve_campaign_sequences,
     enroll_buyers_into_campaign,
     get_campaign_analytics,
+    get_campaign_eligibility,
     get_or_create_sender_profile,
     is_suppressed,
     process_due_sequences,
@@ -131,8 +132,9 @@ class CampaignCreate(BaseModel):
 
 class EnrollRequest(BaseModel):
     buyer_ids: Optional[List[int]] = None
-    auto_select_limit: int = Field(default=25, ge=1, le=200)
+    auto_select_limit: int = Field(default=100, ge=1, le=1000)
     require_mx_valid: bool = False
+    include_flagged: bool = False
     use_llm: bool = True
 
 
@@ -179,21 +181,68 @@ class WhatsAppDraftRequest(BaseModel):
 # NAVIGATION SUMMARY BADGES
 # ==========================================
 @router.get("/outreach/summary")
-def outreach_nav_summary(db: Session = Depends(get_db)):
-    """Lightweight live counters for desktop/mobile nav badges."""
-    pending_drafts = int(
-        db.scalar(select(func.count(EmailSequence.id)).where(EmailSequence.status == "draft")) or 0
-    )
-    replied_count = int(
-        db.scalar(select(func.count(EmailSequence.id)).where(EmailSequence.status == "replied")) or 0
-    )
-    active_campaigns = int(
-        db.scalar(select(func.count(EmailCampaign.id)).where(EmailCampaign.status == "active")) or 0
-    )
-    unlabeled_buyers = int(
-        db.scalar(select(func.count(Buyer.id)).where(Buyer.human_label.is_(None))) or 0
-    )
+def outreach_nav_summary(
+    hs_code: str = Query(default="", description="Optional HS code scope for navbar badges"),
+    db: Session = Depends(get_db),
+):
+    """Lightweight live counters for desktop/mobile nav badges, scoped to active HS code when provided."""
+    code = hs_code.strip()
+    if code:
+        camp_ids = list(
+            db.scalars(select(EmailCampaign.id).where(EmailCampaign.hs_code == code)).all()
+        )
+        if camp_ids:
+            pending_drafts = int(
+                db.scalar(
+                    select(func.count(EmailSequence.id)).where(
+                        EmailSequence.campaign_id.in_(camp_ids),
+                        EmailSequence.status == "draft",
+                    )
+                ) or 0
+            )
+            replied_count = int(
+                db.scalar(
+                    select(func.count(EmailSequence.id)).where(
+                        EmailSequence.campaign_id.in_(camp_ids),
+                        EmailSequence.status == "replied",
+                    )
+                ) or 0
+            )
+            active_campaigns = int(
+                db.scalar(
+                    select(func.count(EmailCampaign.id)).where(
+                        EmailCampaign.hs_code == code,
+                        EmailCampaign.status == "active",
+                    )
+                ) or 0
+            )
+        else:
+            pending_drafts = 0
+            replied_count = 0
+            active_campaigns = 0
+        unlabeled_buyers = int(
+            db.scalar(
+                select(func.count(Buyer.id)).where(
+                    Buyer.hs_code == code,
+                    Buyer.human_label.is_(None),
+                )
+            ) or 0
+        )
+    else:
+        pending_drafts = int(
+            db.scalar(select(func.count(EmailSequence.id)).where(EmailSequence.status == "draft")) or 0
+        )
+        replied_count = int(
+            db.scalar(select(func.count(EmailSequence.id)).where(EmailSequence.status == "replied")) or 0
+        )
+        active_campaigns = int(
+            db.scalar(select(func.count(EmailCampaign.id)).where(EmailCampaign.status == "active")) or 0
+        )
+        unlabeled_buyers = int(
+            db.scalar(select(func.count(Buyer.id)).where(Buyer.human_label.is_(None))) or 0
+        )
     return {
+        "hs_code": code,
         "pending_drafts": pending_drafts,
         "replied_threads": replied_count,
         "active_campaigns": active_campaigns,
@@ -252,11 +301,19 @@ def update_sender_profile(
 # CAMPAIGNS
 # ==========================================
 @router.get("/outreach/campaigns")
-def list_campaigns(db: Session = Depends(get_db)):
-    camps = db.scalars(select(EmailCampaign).order_by(desc(EmailCampaign.created_at))).all()
+def list_campaigns(
+    hs_code: str = Query(default="", description="Optional HS code filter"),
+    db: Session = Depends(get_db),
+):
+    stmt = select(EmailCampaign).order_by(desc(EmailCampaign.created_at))
+    code = hs_code.strip()
+    if code:
+        stmt = stmt.where(EmailCampaign.hs_code == code)
+    camps = db.scalars(stmt).all()
     items = []
     for c in camps:
         analytics = get_campaign_analytics(db, c.id)
+        eligibility = get_campaign_eligibility(db, c)
         items.append({
             "id": c.id,
             "name": c.name,
@@ -273,6 +330,7 @@ def list_campaigns(db: Session = Depends(get_db)):
             "status": c.status,
             "created_at": c.created_at.isoformat() if c.created_at else None,
             "analytics": analytics,
+            "eligibility": eligibility,
         })
     return {"items": items}
 
@@ -313,17 +371,58 @@ def campaign_analytics(campaign_id: int, db: Session = Depends(get_db)):
     return data
 
 
-@router.get("/outreach/campaigns/{campaign_id}/sequences")
-def campaign_sequences_with_drafts(campaign_id: int, db: Session = Depends(get_db)):
-    """Returns all enrolled sequences with all 5 personalized drafts, scores & events for review/editing."""
+@router.get("/outreach/campaigns/{campaign_id}/eligibility")
+def campaign_eligibility(
+    campaign_id: int,
+    require_mx_valid: bool = Query(default=False),
+    db: Session = Depends(get_db),
+):
     camp = db.get(EmailCampaign, campaign_id)
     if not camp:
         raise HTTPException(status_code=404, detail="Campaign not found.")
+    return get_campaign_eligibility(db, camp, require_mx_valid=require_mx_valid)
+
+
+@router.get("/outreach/campaigns/{campaign_id}/sequences")
+def campaign_sequences_with_drafts(
+    campaign_id: int,
+    page: int = Query(default=1, ge=1),
+    limit: int = Query(default=50, ge=1, le=200),
+    search: str = Query(default=""),
+    status: str = Query(default=""),
+    db: Session = Depends(get_db),
+):
+    """Returns paginated enrolled sequences with all 5 personalized drafts, scores & events for review/editing."""
+    camp = db.get(EmailCampaign, campaign_id)
+    if not camp:
+        raise HTTPException(status_code=404, detail="Campaign not found.")
+
+    base_stmt = select(EmailSequence).where(EmailSequence.campaign_id == campaign_id)
+    count_stmt = select(func.count(EmailSequence.id)).where(EmailSequence.campaign_id == campaign_id)
+    if status.strip():
+        base_stmt = base_stmt.where(EmailSequence.status == status.strip())
+        count_stmt = count_stmt.where(EmailSequence.status == status.strip())
+    q = search.strip()
+    if q:
+        like_q = f"%{q}%"
+        cond = or_(
+            EmailSequence.company_name.ilike(like_q),
+            EmailSequence.country.ilike(like_q),
+            EmailSequence.recipient_email.ilike(like_q),
+        )
+        base_stmt = base_stmt.where(cond)
+        count_stmt = count_stmt.where(cond)
+
+    total = int(db.scalar(count_stmt) or 0)
+    pages = max(1, (total + limit - 1) // limit)
+    safe_page = min(page, pages)
+
     seqs = db.scalars(
-        select(EmailSequence)
+        base_stmt
         .options(selectinload(EmailSequence.messages), selectinload(EmailSequence.events))
-        .where(EmailSequence.campaign_id == campaign_id)
         .order_by(EmailSequence.id.asc())
+        .offset((safe_page - 1) * limit)
+        .limit(limit)
     ).all()
     items = []
     for s in seqs:
@@ -351,6 +450,10 @@ def campaign_sequences_with_drafts(campaign_id: int, db: Session = Depends(get_d
         "campaign_id": campaign_id,
         "campaign_name": camp.name,
         "items": items,
+        "total": total,
+        "page": safe_page,
+        "limit": limit,
+        "pages": pages,
     }
 
 
@@ -386,6 +489,7 @@ def enroll_buyers(
         buyer_ids=req.buyer_ids,
         auto_select_limit=req.auto_select_limit,
         require_mx_valid=req.require_mx_valid,
+        include_flagged=req.include_flagged,
         use_llm=req.use_llm,
     )
 
@@ -1119,6 +1223,7 @@ def whatsapp_draft_for_buyer(
 def inbox_history(
     filter_status: str = Query(default=""),
     search: str = Query(default=""),
+    hs_code: str = Query(default=""),
     campaign_id: Optional[int] = Query(default=None),
     country: str = Query(default=""),
     has_inbound: Optional[bool] = Query(default=None),
@@ -1129,11 +1234,21 @@ def inbox_history(
     db: Session = Depends(get_db),
 ):
     """Rich filterable thread history with live status counts & facet lists."""
-    all_seqs = db.scalars(
+    camps_stmt = select(EmailCampaign).order_by(desc(EmailCampaign.created_at))
+    code = hs_code.strip()
+    if code:
+        camps_stmt = camps_stmt.where(EmailCampaign.hs_code == code)
+    camps = db.scalars(camps_stmt).all()
+    camp_map = {c.id: c.name for c in camps}
+
+    seq_stmt = (
         select(EmailSequence)
         .options(selectinload(EmailSequence.messages), selectinload(EmailSequence.events))
         .order_by(desc(EmailSequence.updated_at))
-    ).all()
+    )
+    if code:
+        seq_stmt = seq_stmt.where(EmailSequence.campaign_id.in_(list(camp_map.keys()) or [-1]))
+    all_seqs = db.scalars(seq_stmt).all()
 
     status_counts: dict[str, int] = {"all": len(all_seqs)}
     countries_set = set()
@@ -1143,9 +1258,6 @@ def inbox_history(
         if s.country:
             countries_set.add(s.country)
         campaign_ids_set.add(s.campaign_id)
-
-    camps = db.scalars(select(EmailCampaign).order_by(desc(EmailCampaign.created_at))).all()
-    camp_map = {c.id: c.name for c in camps}
 
     filtered = []
     q = search.strip().lower()

@@ -9,6 +9,7 @@ from typing import Dict, List, Optional, Set
 import pandas as pd
 
 from app.config import ENABLE_PLAYWRIGHT, EXCEL_FILE, get_hs_preset
+from app.db.models import HsProduct
 from app.db.repository import (
     append_job_log,
     create_or_update_run,
@@ -71,7 +72,13 @@ class JobManager:
             try:
                 preset = get_hs_preset(req.hs_code, req.product_name)
                 with SessionLocal() as db:
-                    upsert_hs_product(db, req.hs_code, preset["product_name"])
+                    upsert_hs_product(
+                        db,
+                        req.hs_code,
+                        preset["product_name"],
+                        sector_terms=req.sector_terms,
+                        google_sheet_id=req.custom_sheet_id or None,
+                    )
                     create_or_update_run(
                         db=db,
                         job_id=jid,
@@ -194,6 +201,18 @@ class JobManager:
         try:
             preset = get_hs_preset(req.hs_code, req.product_name)
             product_name = preset["product_name"]
+            effective_sector_terms = req.sector_terms.strip()
+            effective_sheet_id = req.custom_sheet_id.strip()
+            try:
+                with SessionLocal() as db:
+                    prod_row = db.get(HsProduct, req.hs_code)
+                    if prod_row:
+                        if not effective_sector_terms and prod_row.sector_terms:
+                            effective_sector_terms = prod_row.sector_terms
+                        if not effective_sheet_id and prod_row.google_sheet_id:
+                            effective_sheet_id = prod_row.google_sheet_id
+            except Exception:
+                pass
             self._update(job_id, status="running", step="Fetching UN Comtrade market stats", progress_pct=10)
 
             # Support optional multi-year UN Comtrade ingestion for time-series forecasting
@@ -289,6 +308,7 @@ class JobManager:
                     log_fn=log,
                     on_country_done=on_country_done,
                     on_stage_progress=on_stage_progress,
+                    custom_sector_terms=effective_sector_terms,
                 )
             )
             log(
@@ -340,7 +360,7 @@ class JobManager:
                         gemini_client.close()
 
             df_sources = build_sources_df(req.hs_code, product_name, countries, req.period)
-            val_col = next((c for c in df_markets.columns if "import value" in c.lower()), "2024 Total Import Value (USD)")
+            val_col = next((c for c in df_markets.columns if "import value" in c.lower()), "Total Import Value (USD)")
             total_usd = round(float(df_markets[val_col].sum())) if val_col in df_markets.columns else 0
             buyers_count = len(df_buyers)
             direct_count = 0
@@ -368,7 +388,7 @@ class JobManager:
 
             sheet_url = None
             df_history = None
-            if req.sync_sheets and is_sheets_configured():
+            if req.sync_sheets and is_sheets_configured(sheet_id=effective_sheet_id):
                 self._update(job_id, step="Syncing formatted tabs to Google Sheets", progress_pct=93)
                 try:
                     sheet_url, df_history = sync_all_to_sheets(
@@ -377,6 +397,10 @@ class JobManager:
                         df_sources=df_sources,
                         df_insights=df_insights,
                         history_entry=history_entry,
+                        hs_code=req.hs_code,
+                        product_name=product_name,
+                        period=req.period,
+                        sheet_id=effective_sheet_id,
                     )
                     log(f"[SUCCESS] Google Sheet updated: {sheet_url}")
                 except Exception as e:

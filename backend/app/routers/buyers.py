@@ -84,14 +84,15 @@ class RescrapeIssuesRequest(BaseModel):
 
 @router.post("/sheets/organize")
 def organize_google_sheet_tabs(
+    hs_code: str = Query(default="281511"),
     x_demo_passcode: str = Header(default="", alias="X-Demo-Passcode"),
 ):
-    """Moves all manual-check/issue rows into 6_Manual_Check_Issues and keeps 2_Verified_Buyers clean."""
+    """Moves manual-check/issue rows into the HS-scoped Review tab and keeps Buyers clean."""
     verify_demo_passcode(x_demo_passcode)
     if not is_sheets_configured():
         raise HTTPException(status_code=503, detail="Google Sheets credentials are not configured.")
     try:
-        return organize_sheet_buyers_tabs()
+        return organize_sheet_buyers_tabs(hs_code=hs_code.strip() or "281511")
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Failed to organize Google Sheet tabs: {exc}")
 
@@ -370,6 +371,7 @@ def _apply_rescrape_to_buyer(db: Session, buyer: Buyer, scraped: dict) -> dict:
         "email": buyer.primary_email,
         "phone": buyer.primary_phone,
         "sheet_row": {
+            "_hs_code": buyer.hs_code,
             "Company Name": buyer.company_name,
             "Country": buyer.country,
             "Industry Sector": buyer.industry_sector,
@@ -569,18 +571,30 @@ async def rescrape_issue_buyers(
 
             sheets_result = {"updated_rows": 0, "unmatched": 0, "skipped": ""}
             if req.sync_sheets and is_sheets_configured() and (sheet_rows_to_sync or req.move_issues_to_tab):
+                affected_hs = sorted({str(r.get("_hs_code") or req.hs_code or "281511") for r in sheet_rows_to_sync}) or ([req.hs_code] if req.hs_code else ["281511"])
                 if sheet_rows_to_sync:
                     yield _emit({
                         "type": "log",
                         "level": "info",
-                        "line": f"[Sheets] Updating {len(sheet_rows_to_sync)} changed row(s) in place...",
+                        "line": f"[Sheets] Updating {len(sheet_rows_to_sync)} changed row(s) in place across {len(affected_hs)} HS tab group(s)...",
                     })
                     try:
-                        sheets_result = await asyncio.to_thread(update_buyer_rows_in_sheets, sheet_rows_to_sync)
+                        total_upd = 0
+                        total_unm = 0
+                        for hs_key in affected_hs:
+                            hs_rows = [
+                                {k: v for k, v in r.items() if k != "_hs_code"}
+                                for r in sheet_rows_to_sync
+                                if str(r.get("_hs_code") or req.hs_code or "281511") == hs_key
+                            ]
+                            res_hs = await asyncio.to_thread(update_buyer_rows_in_sheets, hs_rows, hs_code=hs_key)
+                            total_upd += int(res_hs.get("updated_rows", 0))
+                            total_unm += int(res_hs.get("unmatched", 0))
+                        sheets_result = {"updated_rows": total_upd, "unmatched": total_unm}
                         yield _emit({
                             "type": "log",
                             "level": "ok",
-                            "line": f"[Sheets] Updated {sheets_result.get('updated_rows', 0)} row(s) in place ({sheets_result.get('unmatched', 0)} unmatched).",
+                            "line": f"[Sheets] Updated {total_upd} row(s) in place ({total_unm} unmatched).",
                         })
                     except Exception as exc:
                         sheets_result = {"updated_rows": 0, "unmatched": len(sheet_rows_to_sync), "error": str(exc)[:140]}
@@ -593,19 +607,20 @@ async def rescrape_issue_buyers(
                     yield _emit({
                         "type": "log",
                         "level": "info",
-                        "line": "[Sheets] Sorting clean verified buyers vs manual-check issues into separate tabs...",
+                        "line": "[Sheets] Sorting clean verified buyers vs manual-check issues into HS-scoped tabs...",
                     })
                     try:
-                        org = await asyncio.to_thread(organize_sheet_buyers_tabs)
-                        yield _emit({
-                            "type": "log",
-                            "level": "ok",
-                            "line": (
-                                f"[Sheets] Tab sort complete: {org.get('verified_count', 0)} in 2_Verified_Buyers · "
-                                f"{org.get('manual_count', 0)} in 6_Manual_Check_Issues "
-                                f"(moved {org.get('moved_to_manual', 0)}→manual, {org.get('moved_to_verified', 0)}→verified)"
-                            ),
-                        })
+                        for hs_key in affected_hs:
+                            org = await asyncio.to_thread(organize_sheet_buyers_tabs, hs_code=hs_key)
+                            yield _emit({
+                                "type": "log",
+                                "level": "ok",
+                                "line": (
+                                    f"[Sheets] HS {hs_key} sorted: {org.get('verified_count', 0)} verified · "
+                                    f"{org.get('manual_count', 0)} review "
+                                    f"(moved {org.get('moved_to_manual', 0)}→review, {org.get('moved_to_verified', 0)}→verified)"
+                                ),
+                            })
                     except Exception as exc:
                         yield _emit({
                             "type": "log",

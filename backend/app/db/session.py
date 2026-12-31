@@ -89,6 +89,24 @@ def _ensure_sender_profile_columns() -> None:
         logger.warning("Could not run additive sender_profiles migration: %s", exc)
 
 
+def _ensure_hs_product_columns() -> None:
+    """Idempotently adds hs_products.google_sheet_id on existing SQLite/Postgres databases."""
+    try:
+        if IS_POSTGRES:
+            with engine.begin() as conn:
+                conn.execute(text("ALTER TABLE hs_products ADD COLUMN IF NOT EXISTS google_sheet_id VARCHAR(240);"))
+        else:
+            with engine.begin() as conn:
+                existing = {
+                    row[1]
+                    for row in conn.execute(text("PRAGMA table_info(hs_products);")).fetchall()
+                }
+                if existing and "google_sheet_id" not in existing:
+                    conn.execute(text("ALTER TABLE hs_products ADD COLUMN google_sheet_id VARCHAR(240);"))
+    except Exception as exc:
+        logger.warning("Could not run additive hs_products migration: %s", exc)
+
+
 def init_db() -> None:
     """Creates tables safely (idempotent) and enables pg_trgm on Postgres when available."""
     from app.db import models  # noqa: F401 — ensure all models registered on Base.metadata
@@ -96,6 +114,7 @@ def init_db() -> None:
 
     Base.metadata.create_all(bind=engine)
     _ensure_sender_profile_columns()
+    _ensure_hs_product_columns()
 
     if IS_POSTGRES:
         try:

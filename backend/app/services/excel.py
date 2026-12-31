@@ -26,20 +26,23 @@ def build_sources_df(
     )
     return pd.DataFrame([
         {
+            "HS Code": hs_code,
             "Dataset": f"Macro Import Values & Partner Shares ({period})",
             "Source": f"UN Comtrade Public API v1 (HS {hs_code})",
             "URL": "https://comtradeapi.un.org/public/v1/preview/C/A/HS",
             "Notes": f"Automated JSON query for {country_desc or 'target markets'} with retry/backoff and local cache.",
         },
         {
+            "HS Code": hs_code,
             "Dataset": "Cross-Verification Trade Portal",
             "Source": "World Bank WITS & OEC Bilateral Trade",
             "URL": f"https://wits.worldbank.org/trade/comtrade/en/country/ALL/year/{period}/tradeflow/Imports/partner/WLD/product/{hs_code}",
             "Notes": preset["trade_note"],
         },
         {
+            "HS Code": hs_code,
             "Dataset": "Buyer Discovery, Contact Scraping & Audit",
-            "Source": "Multi-Batch DDGS Search + Structured LLM Extraction + HTML Contact Scraper",
+            "Source": "Multi-Provider Search + Deterministic Extractor + Async HTML Scraper",
             "URL": preset["volza_url"],
             "Notes": (
                 "Refills weak markets via city/port queries, splits Email (clickable mailto), "
@@ -119,7 +122,7 @@ def _write_workbook(
     tab_specs: Dict[str, Tuple[pd.DataFrame, List[int], bool]] = {
         "1_Target_Markets": (df_markets, [15, 24, 44, 34, 46, 22], True),
         "2_Verified_Buyers": (df_buyers, [26, 13, 26, 23, 22, 27, 22, 20, 14, 32, 28, 19], False),
-        "3_Sources_Methodology": (df_sources, [34, 42, 26, 58], False),
+        "3_Sources_Methodology": (df_sources, [12, 34, 42, 26, 58], False),
     }
     if df_insights is not None and not df_insights.empty:
         tab_specs["4_AI_Insights"] = (df_insights, [24, 22, 74], False)
@@ -174,7 +177,7 @@ def _write_workbook(
                     cell.font = link_font
                     cell.alignment = Alignment(horizontal="left", vertical="center", wrap_text=False)
                 else:
-                    is_usd = col_name in ("2024 Total Import Value (USD)", "Total Import USD")
+                    is_usd = "import value" in col_name.lower() or col_name == "Total Import USD"
                     cell.alignment = Alignment(
                         horizontal="right" if is_usd else "left",
                         vertical="center",

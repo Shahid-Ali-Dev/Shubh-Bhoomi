@@ -150,59 +150,134 @@ def _india_share_lookup(db: Session, hs_code: str) -> Dict[str, float]:
     return out
 
 
+def get_campaign_eligibility(
+    db: Session,
+    campaign: EmailCampaign,
+    require_mx_valid: bool = False,
+) -> dict:
+    """Computes live enroll eligibility & exact skip reasons for a campaign's HS code."""
+    total_hs = int(
+        db.scalar(select(func.count(Buyer.id)).where(Buyer.hs_code == campaign.hs_code)) or 0
+    )
+    all_with_email = db.scalars(
+        select(Buyer).where(Buyer.hs_code == campaign.hs_code, Buyer.primary_email != "")
+    ).all()
+    existing_ids = set(
+        db.scalars(
+            select(EmailSequence.buyer_id).where(EmailSequence.campaign_id == campaign.id)
+        ).all()
+    )
+    skipped_counts: Dict[str, int] = {
+        "invalid_email": 0,
+        "mx_invalid": 0,
+        "noise_domain": 0,
+        "foreign_phone_flag": 0,
+        "suppressed": 0,
+    }
+    eligible_unenrolled = 0
+    already_enrolled = len(existing_ids)
+
+    for buyer in all_with_email:
+        if buyer.id in existing_ids:
+            continue
+        email = (buyer.primary_email or "").strip().lower()
+        if not is_valid_email(email):
+            skipped_counts["invalid_email"] += 1
+            continue
+        if buyer.primary_email_mx_valid is False:
+            skipped_counts["mx_invalid"] += 1
+            continue
+        if require_mx_valid and buyer.primary_email_mx_valid is not True:
+            skipped_counts["mx_invalid"] += 1
+            continue
+        if buyer.website_url and is_noise_domain(buyer.website_url):
+            skipped_counts["noise_domain"] += 1
+            continue
+        if "foreign phone" in (buyer.buyer_fit_notes or "").lower():
+            skipped_counts["foreign_phone_flag"] += 1
+            continue
+        if is_suppressed(db, email):
+            skipped_counts["suppressed"] += 1
+            continue
+        eligible_unenrolled += 1
+
+    return {
+        "total_buyers_hs": total_hs,
+        "with_email": len(all_with_email),
+        "already_enrolled": already_enrolled,
+        "eligible_unenrolled": eligible_unenrolled,
+        "skipped_total": sum(skipped_counts.values()),
+        "skipped_counts": {k: v for k, v in skipped_counts.items() if v > 0},
+    }
+
+
 def enroll_buyers_into_campaign(
     db: Session,
     campaign: EmailCampaign,
     buyer_ids: Optional[List[int]] = None,
-    auto_select_limit: int = 25,
+    auto_select_limit: int = 100,
     require_mx_valid: bool = False,
+    include_flagged: bool = False,
     use_llm: bool = True,
 ) -> dict:
     """
-    Enrolls verified buyers into a campaign, skips suppressed/invalid/already-enrolled leads,
-    and generates personalized 5-step email drafts for human review.
+    Enrolls verified un-enrolled buyers into a campaign, excluding already-enrolled leads
+    BEFORE applying batch limit so subsequent runs always enroll the next fresh batch.
     """
     sender = get_or_create_sender_profile(db)
-    if buyer_ids:
-        buyers = db.scalars(select(Buyer).where(Buyer.id.in_(buyer_ids))).all()
-    else:
-        q = select(Buyer).where(Buyer.primary_email != "", Buyer.hs_code == campaign.hs_code)
-        if require_mx_valid:
-            q = q.where(Buyer.primary_email_mx_valid.is_(True))
-        buyers = db.scalars(
-            q.order_by(desc(Buyer.ml_fit_prob), desc(Buyer.fit_score_rule)).limit(auto_select_limit)
-        ).all()
-
-    india_shares = _india_share_lookup(db, campaign.hs_code)
     existing_ids = set(
         db.scalars(
             select(EmailSequence.buyer_id).where(EmailSequence.campaign_id == campaign.id)
         ).all()
     )
 
+    if buyer_ids:
+        buyers = db.scalars(select(Buyer).where(Buyer.id.in_(buyer_ids))).all()
+    else:
+        q = select(Buyer).where(Buyer.primary_email != "", Buyer.hs_code == campaign.hs_code)
+        if existing_ids:
+            q = q.where(Buyer.id.notin_(existing_ids))
+        if require_mx_valid:
+            q = q.where(Buyer.primary_email_mx_valid.is_(True))
+        # Fetch a slightly wider pool when filtering out bad records so we fill the requested batch
+        fetch_cap = min(2000, max(auto_select_limit * 3, auto_select_limit + 50))
+        buyers = db.scalars(
+            q.order_by(desc(Buyer.ml_fit_prob), desc(Buyer.fit_score_rule)).limit(fetch_cap)
+        ).all()
+
+    india_shares = _india_share_lookup(db, campaign.hs_code)
+
     enrolled = 0
     skipped: List[dict] = []
+    skipped_breakdown: Dict[str, int] = {}
+
+    def _skip(bid: int, reason: str) -> None:
+        skipped.append({"buyer_id": bid, "reason": reason})
+        bucket = reason.split(":", 1)[0]
+        skipped_breakdown[bucket] = skipped_breakdown.get(bucket, 0) + 1
 
     for buyer in buyers:
+        if not buyer_ids and enrolled >= auto_select_limit:
+            break
         email = (buyer.primary_email or "").strip().lower()
         if buyer.id in existing_ids:
-            skipped.append({"buyer_id": buyer.id, "reason": "already_enrolled"})
+            _skip(buyer.id, "already_enrolled")
             continue
         if not is_valid_email(email):
-            skipped.append({"buyer_id": buyer.id, "reason": "invalid_email"})
+            _skip(buyer.id, "invalid_email")
             continue
         if buyer.primary_email_mx_valid is False:
-            skipped.append({"buyer_id": buyer.id, "reason": "mx_invalid"})
+            _skip(buyer.id, "mx_invalid")
             continue
         if buyer.website_url and is_noise_domain(buyer.website_url):
-            skipped.append({"buyer_id": buyer.id, "reason": "noise_domain"})
+            _skip(buyer.id, "noise_domain")
             continue
-        if "foreign phone" in (buyer.buyer_fit_notes or "").lower():
-            skipped.append({"buyer_id": buyer.id, "reason": "foreign_phone_flag"})
+        if not include_flagged and "foreign phone" in (buyer.buyer_fit_notes or "").lower():
+            _skip(buyer.id, "foreign_phone_flag")
             continue
         sup = is_suppressed(db, email)
         if sup:
-            skipped.append({"buyer_id": buyer.id, "reason": f"suppressed:{sup.reason}"})
+            _skip(buyer.id, f"suppressed:{sup.reason}")
             continue
 
         seq = EmailSequence(
@@ -244,10 +319,16 @@ def enroll_buyers_into_campaign(
             )
         _log_event(db, seq, "drafted", f"Generated {len(drafts)} draft(s) via {model_used}", touch_number=0)
         buyer.outreach_status = "draft"
+        existing_ids.add(buyer.id)
         enrolled += 1
 
     db.commit()
-    return {"campaign_id": campaign.id, "enrolled": enrolled, "skipped": skipped}
+    return {
+        "campaign_id": campaign.id,
+        "enrolled": enrolled,
+        "skipped": skipped,
+        "skipped_breakdown": skipped_breakdown,
+    }
 
 
 def approve_campaign_sequences(

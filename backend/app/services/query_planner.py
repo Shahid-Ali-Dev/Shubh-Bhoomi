@@ -83,6 +83,7 @@ def plan_country_queries(
     hs_code: str,
     product_name: str,
     target_buyers: int = 10,
+    custom_sector_terms: str = "",
 ) -> List[str]:
     """
     Generates diverse, non-overlapping search queries scaled to target_buyers.
@@ -92,10 +93,18 @@ def plan_country_queries(
     preset = get_hs_preset(hs_code, product_name)
     search_term = preset["search_term"]
     short_term = preset["label"]
-    sectors = SECTOR_EXPANSIONS.get(
-        hs_code,
-        [s.strip() for s in preset["sector_terms"].split() if s.strip()] + ["industrial chemical distributor", "bulk raw materials importer"],
-    )
+    if custom_sector_terms and custom_sector_terms.strip():
+        raw_parts = (
+            custom_sector_terms.split(",")
+            if "," in custom_sector_terms
+            else custom_sector_terms.split(";") if ";" in custom_sector_terms else [custom_sector_terms]
+        )
+        sectors = [p.strip() for p in raw_parts if p.strip()] + ["industrial chemical distributor", "bulk raw materials importer"]
+    else:
+        sectors = SECTOR_EXPANSIONS.get(
+            hs_code,
+            [s.strip() for s in preset["sector_terms"].split() if s.strip()] + ["industrial chemical distributor", "bulk raw materials importer"],
+        )
     cities = COUNTRY_CITY_HUBS.get(country_name) or [
         c.strip() for c in COUNTRY_META.get(country_name, {}).get("cities", country_name).split("OR") if c.strip()
     ]

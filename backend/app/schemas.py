@@ -54,6 +54,16 @@ class AIInsightsPayload(BaseModel):
 class UpdateRequest(BaseModel):
     hs_code: str = Field(default="281511", description="4-to-6 digit HS code (e.g., 281511, 2840, 130120).")
     product_name: str = Field(default="", description="Optional custom commodity name when using a non-preset HS code.")
+    sector_terms: str = Field(
+        default="",
+        max_length=300,
+        description="Optional comma/space-separated target end-use industries for custom HS codes.",
+    )
+    custom_sheet_id: str = Field(
+        default="",
+        max_length=240,
+        description="Optional standalone Google Sheet URL/ID override for this HS code (defaults to master Sheet multi-tab mode).",
+    )
     period: str = Field(default="2024", pattern=r"^\d{4}$")
     periods: Optional[List[str]] = Field(
         default=None,
@@ -86,6 +96,12 @@ class BuyerLabelRequest(BaseModel):
     note: str = Field(default="", max_length=400)
 
 
+class ProductUpdateRequest(BaseModel):
+    product_name: Optional[str] = Field(default=None, max_length=300)
+    sector_terms: Optional[str] = Field(default=None, max_length=300)
+    google_sheet_id: Optional[str] = Field(default=None, max_length=240)
+
+
 class JobStatus(BaseModel):
     job_id: str
     status: Literal["queued", "running", "completed", "failed"]
@@ -100,6 +116,10 @@ class JobStatus(BaseModel):
 
 
 class RefreshInsightsRequest(BaseModel):
+    hs_code: str = Field(
+        default="",
+        description="Optional HS code to regenerate insights for (strictly isolated per chemical).",
+    )
     focus_prompt: str = Field(
         default="",
         max_length=300,
@@ -114,6 +134,7 @@ class ChatMessageInput(BaseModel):
 
 class ChatRequest(BaseModel):
     message: str = Field(..., min_length=1, max_length=2000)
+    hs_code: str = Field(default="", description="Optional active HS code for isolated Bhoomi AI context.")
     history: List[ChatMessageInput] = Field(default_factory=list, max_length=20)
     snapshot_context: Optional[Dict[str, Any]] = None
 

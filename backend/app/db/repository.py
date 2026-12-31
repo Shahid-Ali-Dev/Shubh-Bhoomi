@@ -11,6 +11,8 @@ from app.config import (
     COUNTRY_META,
     DEFAULT_HS_CODE,
     DEFAULT_PERIOD,
+    GOOGLE_SHEET_ID,
+    HS_PRESETS,
     get_hs_preset,
 )
 from app.db.models import (
@@ -26,6 +28,7 @@ from app.db.models import (
 from app.services.outreach.personalization import compute_lead_flags
 from app.utils import (
     domain_label,
+    extract_sheet_id,
     is_valid_email,
     load_buyers_cache,
     load_comtrade_cache,
@@ -64,26 +67,134 @@ def _fmt_dt(dt: Optional[datetime]) -> str:
 # ==========================================
 # HS PRODUCTS & MARKET TIME-SERIES
 # ==========================================
-def upsert_hs_product(db: Session, hs_code: str, product_name: str = "") -> HsProduct:
+def upsert_hs_product(
+    db: Session,
+    hs_code: str,
+    product_name: str = "",
+    sector_terms: str = "",
+    google_sheet_id: Optional[str] = None,
+) -> HsProduct:
     preset = get_hs_preset(hs_code, product_name)
     obj = db.get(HsProduct, hs_code)
+    clean_sheet_id = extract_sheet_id(google_sheet_id or "") if google_sheet_id else None
+    eff_sectors = sector_terms.strip() or preset["sector_terms"]
     if obj is None:
         obj = HsProduct(
             hs_code=hs_code,
             label=preset["label"],
             product_name=preset["product_name"],
             keywords_json=list(preset["product_keywords"]),
-            sector_terms=preset["sector_terms"],
+            sector_terms=eff_sectors,
+            google_sheet_id=clean_sheet_id,
         )
         db.add(obj)
     else:
-        obj.label = preset["label"]
-        obj.product_name = preset["product_name"]
-        obj.keywords_json = list(preset["product_keywords"])
-        obj.sector_terms = preset["sector_terms"]
+        if product_name.strip() or hs_code in HS_PRESETS:
+            obj.label = preset["label"]
+            obj.product_name = preset["product_name"]
+            obj.keywords_json = list(preset["product_keywords"])
+        if sector_terms.strip():
+            obj.sector_terms = sector_terms.strip()
+        elif not obj.sector_terms:
+            obj.sector_terms = preset["sector_terms"]
+        if google_sheet_id is not None and google_sheet_id.strip():
+            obj.google_sheet_id = clean_sheet_id
     db.commit()
     db.refresh(obj)
     return obj
+
+
+def _resolve_sheet_url(sheet_id_or_url: str = "") -> str:
+    sid = extract_sheet_id(sheet_id_or_url or GOOGLE_SHEET_ID)
+    return f"https://docs.google.com/spreadsheets/d/{sid}/edit" if sid else ""
+
+
+def list_products_summary(db: Session) -> List[dict]:
+    """Lists all researched HS codes (plus built-in presets) with live DB counts & sheet links."""
+    products_by_hs: Dict[str, dict] = {}
+    for code, p in HS_PRESETS.items():
+        products_by_hs[code] = {
+            "hs_code": code,
+            "label": p["label"],
+            "product_name": p["product_name"],
+            "sector_terms": p["sector_terms"],
+            "is_preset": True,
+            "buyers_count": 0,
+            "markets_count": 0,
+            "latest_period": "",
+            "last_updated": "",
+            "google_sheet_id": "",
+            "sheet_url": _resolve_sheet_url(),
+        }
+
+    for prod in db.scalars(select(HsProduct)).all():
+        products_by_hs[prod.hs_code] = {
+            "hs_code": prod.hs_code,
+            "label": prod.label,
+            "product_name": prod.product_name,
+            "sector_terms": prod.sector_terms or "",
+            "is_preset": prod.hs_code in HS_PRESETS,
+            "buyers_count": 0,
+            "markets_count": 0,
+            "latest_period": "",
+            "last_updated": "",
+            "google_sheet_id": prod.google_sheet_id or "",
+            "sheet_url": _resolve_sheet_url(prod.google_sheet_id or ""),
+        }
+
+    # Include HS codes that exist in buyers/markets even if hs_products row wasn't created yet
+    buyer_counts = db.execute(
+        select(Buyer.hs_code, func.count(Buyer.id), func.max(Buyer.last_verified_at)).group_by(Buyer.hs_code)
+    ).all()
+    for code, cnt, max_dt in buyer_counts:
+        if code not in products_by_hs:
+            preset = get_hs_preset(code)
+            products_by_hs[code] = {
+                "hs_code": code,
+                "label": preset["label"],
+                "product_name": preset["product_name"],
+                "sector_terms": preset["sector_terms"],
+                "is_preset": code in HS_PRESETS,
+                "buyers_count": 0,
+                "markets_count": 0,
+                "latest_period": "",
+                "last_updated": "",
+                "google_sheet_id": "",
+                "sheet_url": _resolve_sheet_url(),
+            }
+        products_by_hs[code]["buyers_count"] = int(cnt or 0)
+        if max_dt:
+            products_by_hs[code]["last_updated"] = _fmt_dt(max_dt)
+
+    market_stats = db.execute(
+        select(
+            MarketTimeseries.hs_code,
+            func.max(MarketTimeseries.period_year),
+            func.count(func.distinct(MarketTimeseries.country_m49)),
+        ).group_by(MarketTimeseries.hs_code)
+    ).all()
+    for code, latest_yr, c_cnt in market_stats:
+        if code not in products_by_hs:
+            preset = get_hs_preset(code)
+            products_by_hs[code] = {
+                "hs_code": code,
+                "label": preset["label"],
+                "product_name": preset["product_name"],
+                "sector_terms": preset["sector_terms"],
+                "is_preset": code in HS_PRESETS,
+                "buyers_count": 0,
+                "markets_count": 0,
+                "latest_period": "",
+                "last_updated": "",
+                "google_sheet_id": "",
+                "sheet_url": _resolve_sheet_url(),
+            }
+        products_by_hs[code]["latest_period"] = str(latest_yr or "")
+        products_by_hs[code]["markets_count"] = int(c_cnt or 0)
+
+    items = list(products_by_hs.values())
+    items.sort(key=lambda x: (-(1 if x["buyers_count"] > 0 or x["markets_count"] > 0 else 0), -x["buyers_count"], x["hs_code"]))
+    return items
 
 
 def _extract_import_usd_from_row(row: dict) -> float:
@@ -304,10 +415,12 @@ def upsert_buyer_record(
     canon_dom = canonicalize_domain(website_url)
     norm_name = normalize_company_name(company_name)
 
+    # Scope strictly by hs_code so overlapping multi-product distributors NEVER get stolen across chemicals!
     existing: Optional[Buyer] = None
     if canon_dom:
         existing = db.scalar(
             select(Buyer).where(
+                Buyer.hs_code == hs_code,
                 Buyer.canonical_domain == canon_dom,
                 Buyer.country == country,
             )
@@ -315,6 +428,7 @@ def upsert_buyer_record(
     if existing is None and norm_name:
         existing = db.scalar(
             select(Buyer).where(
+                Buyer.hs_code == hs_code,
                 Buyer.normalized_name == norm_name,
                 Buyer.country == country,
             )
@@ -969,31 +1083,71 @@ def save_ai_insight(db: Session, insights_dict: dict, model_used: str = "", job_
 
 
 def build_db_snapshot_payload(db: Session, hs_code: str = "", buyer_limit: int = 1000) -> Optional[dict]:
-    """Builds the exact SnapshotResponse shape expected by the Next.js frontend from Postgres/SQLite."""
+    """Builds the exact SnapshotResponse shape expected by the Next.js frontend strictly scoped to one HS code."""
     total_buyers_all = int(db.scalar(select(func.count(Buyer.id))) or 0)
     total_markets_all = int(db.scalar(select(func.count(MarketTimeseries.id))) or 0)
     if total_buyers_all == 0 and total_markets_all == 0:
         return None
 
-    latest_run = db.scalar(
-        select(ResearchRun)
-        .where(ResearchRun.status == "completed")
-        .order_by(ResearchRun.started_at.desc())
-        .limit(1)
+    explicit_hs = (hs_code or "").strip()
+    if explicit_hs:
+        active_hs = explicit_hs
+        latest_run = db.scalar(
+            select(ResearchRun)
+            .where(ResearchRun.hs_code == active_hs, ResearchRun.status == "completed")
+            .order_by(ResearchRun.started_at.desc())
+            .limit(1)
+        )
+    else:
+        latest_run = db.scalar(
+            select(ResearchRun)
+            .where(ResearchRun.status == "completed")
+            .order_by(ResearchRun.started_at.desc())
+            .limit(1)
+        )
+        if latest_run:
+            active_hs = latest_run.hs_code
+        else:
+            # Prefer default HS code if populated, else pick whichever HS has the most buyers
+            has_default = int(db.scalar(select(func.count(Buyer.id)).where(Buyer.hs_code == DEFAULT_HS_CODE)) or 0)
+            if has_default > 0:
+                active_hs = DEFAULT_HS_CODE
+            else:
+                top_hs = db.scalar(
+                    select(Buyer.hs_code).group_by(Buyer.hs_code).order_by(desc(func.count(Buyer.id))).limit(1)
+                )
+                active_hs = top_hs or DEFAULT_HS_CODE
+
+    prod_row = db.get(HsProduct, active_hs)
+    # Determine latest available trade year specifically for this HS code
+    active_period = (
+        latest_run.period
+        if latest_run
+        else (
+            db.scalar(
+                select(func.max(MarketTimeseries.period_year)).where(MarketTimeseries.hs_code == active_hs)
+            )
+            or DEFAULT_PERIOD
+        )
     )
-    active_hs = hs_code or (latest_run.hs_code if latest_run else DEFAULT_HS_CODE)
-    active_period = latest_run.period if latest_run else DEFAULT_PERIOD
-    preset = get_hs_preset(active_hs, latest_run.product_name if latest_run else "")
+    preset = get_hs_preset(active_hs, (prod_row.product_name if prod_row else (latest_run.product_name if latest_run else "")))
 
     m_rows = db.scalars(
         select(MarketTimeseries)
         .where(MarketTimeseries.hs_code == active_hs, MarketTimeseries.period_year == active_period)
         .order_by(desc(MarketTimeseries.import_value_usd))
     ).all()
-    if not m_rows:
-        m_rows = db.scalars(
-            select(MarketTimeseries).order_by(desc(MarketTimeseries.period_year), desc(MarketTimeseries.import_value_usd)).limit(10)
-        ).all()
+    if not m_rows and active_period != DEFAULT_PERIOD:
+        latest_yr = db.scalar(
+            select(func.max(MarketTimeseries.period_year)).where(MarketTimeseries.hs_code == active_hs)
+        )
+        if latest_yr:
+            active_period = latest_yr
+            m_rows = db.scalars(
+                select(MarketTimeseries)
+                .where(MarketTimeseries.hs_code == active_hs, MarketTimeseries.period_year == active_period)
+                .order_by(desc(MarketTimeseries.import_value_usd))
+            ).all()
 
     markets = [
         {
@@ -1010,17 +1164,12 @@ def build_db_snapshot_payload(db: Session, hs_code: str = "", buyer_limit: int =
         for m in m_rows
     ]
 
-    b_rows = db.scalars(
+    all_hs_buyers = db.scalars(
         select(Buyer)
         .where(Buyer.hs_code == active_hs)
         .order_by(desc(Buyer.fit_score_rule), desc(Buyer.last_verified_at))
-        .limit(buyer_limit)
     ).all()
-    if not b_rows:
-        b_rows = db.scalars(
-            select(Buyer).order_by(desc(Buyer.fit_score_rule)).limit(buyer_limit)
-        ).all()
-
+    b_rows = all_hs_buyers[:buyer_limit]
     buyers = [serialize_buyer(b) for b in b_rows]
 
     ins = db.scalar(
@@ -1039,11 +1188,29 @@ def build_db_snapshot_payload(db: Session, hs_code: str = "", buyer_limit: int =
         else None
     )
 
-    history = list_runs(db, limit=25)
+    hs_runs = db.scalars(
+        select(ResearchRun).where(ResearchRun.hs_code == active_hs).order_by(ResearchRun.started_at.desc()).limit(25)
+    ).all()
+    history = [
+        {
+            "Run ID": r.job_id,
+            "Timestamp (UTC)": _fmt_dt(r.started_at),
+            "Product / HS Code": f"HS {r.hs_code} — {r.product_name[:40]}",
+            "Period": r.period,
+            "Mode": r.selection_mode,
+            "Target Countries": ", ".join(r.target_countries_json or []),
+            "Total Import USD": (r.summary_json or {}).get("total_import_usd", 0),
+            "Buyers Saved": (r.summary_json or {}).get("buyers_saved", 0),
+            "Direct Contact %": f"{(r.summary_json or {}).get('direct_contact_pct', 0)}%",
+            "Status": r.status.upper(),
+            "Runtime (s)": r.runtime_sec or 0,
+        }
+        for r in hs_runs
+    ]
+    if not history and not explicit_hs:
+        history = list_runs(db, limit=15)
+
     total_usd = sum(m["import_value_usd"] for m in markets)
-    all_hs_buyers = db.scalars(select(Buyer).where(Buyer.hs_code == active_hs)).all()
-    if not all_hs_buyers:
-        all_hs_buyers = db.scalars(select(Buyer)).all()
     total_buyers = len(all_hs_buyers)
     verified_sites = sum(1 for b in all_hs_buyers if "VERIFIED" in (b.website_status or "").upper())
     with_email = sum(1 for b in all_hs_buyers if (b.primary_email or "").strip())
@@ -1067,27 +1234,29 @@ def build_db_snapshot_payload(db: Session, hs_code: str = "", buyer_limit: int =
         },
         {
             "dataset": "Buyer Discovery, Async Contact Scraping & Verification",
-            "source": "Serper / Brave / DDGS + Batched LLM + httpx Async Crawler + MX/GLEIF Check",
+            "source": "Serper / Brave / DDGS + Hybrid Extractor + httpx Async Crawler + MX/GLEIF Check",
             "url_label": "volza.com",
             "url": preset["volza_url"],
-            "notes": "Deduplicated by canonical domain, phone/email, and fuzzy name matching.",
+            "notes": "Isolated strictly per HS code; deduplicated by canonical domain, phone/email, and fuzzy name matching.",
         },
     ]
 
-    from app.config import GOOGLE_SHEET_ID
-    fallback_sheet_url = ""
-    if GOOGLE_SHEET_ID:
-        fallback_sheet_url = (
-            GOOGLE_SHEET_ID
-            if GOOGLE_SHEET_ID.startswith("http")
-            else f"https://docs.google.com/spreadsheets/d/{GOOGLE_SHEET_ID}/edit"
-        )
+    custom_sid = prod_row.google_sheet_id if (prod_row and prod_row.google_sheet_id) else ""
+    fallback_sheet_url = _resolve_sheet_url(custom_sid)
+    last_upd = (
+        _fmt_dt(latest_run.started_at)
+        if latest_run
+        else (buyers[0]["verified_at"] if buyers else "")
+    )
 
     return {
         "source": "database",
+        "hs_code": active_hs,
+        "period": active_period,
         "sheet_url": ((latest_run.summary_json or {}).get("sheet_url", "") if latest_run else "") or fallback_sheet_url,
-        "last_updated": _fmt_dt(latest_run.started_at) if latest_run else (buyers[0]["verified_at"] if buyers else ""),
+        "last_updated": last_upd,
         "active_product": f"HS {active_hs} — {preset['product_name']}",
+        "available_products": list_products_summary(db),
         "kpis": {
             "total_import_usd": total_usd,
             "markets_count": len(markets),
@@ -1097,7 +1266,7 @@ def build_db_snapshot_payload(db: Session, hs_code: str = "", buyer_limit: int =
             "verified_sites_count": verified_sites,
             "buyers_with_email": with_email,
             "buyers_with_whatsapp": with_whatsapp,
-            "direct_contact_pct": round((with_direct / len(buyers)) * 100, 1) if buyers else 0.0,
+            "direct_contact_pct": round((with_direct / total_buyers) * 100, 1) if total_buyers else 0.0,
         },
         "markets": markets,
         "buyers": buyers,

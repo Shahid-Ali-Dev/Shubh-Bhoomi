@@ -487,6 +487,15 @@ def check_public_url_safety(url: str, retries: int = 2) -> Tuple[bool, str]:
     return False, last_reason
 
 
+def extract_sheet_id(raw: str) -> str:
+    """Accepts either a full Google Sheets URL or a bare spreadsheet ID and returns the ID."""
+    trimmed = (raw or "").strip()
+    if not trimmed:
+        return ""
+    m = re.search(r"/spreadsheets/d/([a-zA-Z0-9-_]+)", trimmed)
+    return m.group(1) if m else trimmed
+
+
 def is_safe_public_url(url: str) -> bool:
     """Blocks loopback, private, link-local, or non-HTTP(S) targets before live agent fetches."""
     ok, _ = check_public_url_safety(url)

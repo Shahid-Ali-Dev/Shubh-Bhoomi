@@ -70,26 +70,31 @@ def stream_buyers_csv(
 
 
 @router.get("/xlsx")
-def download_excel_workbook(db: Session = Depends(get_db)):
-    # Prefer DB snapshot (supports 1,000+ rows), fallback to Google Sheets, then local Excel file
+def download_excel_workbook(
+    hs_code: str = Query(default=""),
+    db: Session = Depends(get_db),
+):
+    # Prefer DB snapshot (supports 1,000+ rows, strictly scoped per HS), fallback to Sheets, then local Excel file
+    req_hs = hs_code.strip()
     snap = None
     try:
-        snap = build_db_snapshot_payload(db, buyer_limit=1000)
+        snap = build_db_snapshot_payload(db, hs_code=req_hs, buyer_limit=1000)
     except Exception:
         snap = None
 
     if snap is None and is_sheets_configured():
         try:
-            snap = read_snapshot_from_sheets(force_fresh=False)
+            snap = read_snapshot_from_sheets(force_fresh=False, hs_code=req_hs)
         except Exception:
             snap = None
 
     if snap is not None:
+        active_hs = str(snap.get("hs_code") or req_hs or "281511")
         df_markets = pd.DataFrame([
             {
                 "Country": m["country"],
-                "2024 Total Import Value (USD)": m["import_value_usd"],
-                "Top 3 Supplying Countries (UN Comtrade 2024)": m["top_suppliers_text"],
+                "Total Import Value (USD)": m["import_value_usd"],
+                "Top 3 Supplying Countries": m["top_suppliers_text"],
                 "Key End-Use Industries": m["end_use"],
                 "Why Strong Market for Shubh Bhoomi": m["market_fit"],
                 "Primary API Endpoint": m["api_endpoint_url"],
@@ -115,6 +120,7 @@ def download_excel_workbook(db: Session = Depends(get_db)):
         ])
         df_sources = pd.DataFrame([
             {
+                "HS Code": s.get("hs_code") or active_hs,
                 "Dataset": s["dataset"],
                 "Source": s["source"],
                 "URL": s["url"],
@@ -126,10 +132,11 @@ def download_excel_workbook(db: Session = Depends(get_db)):
         df_history = pd.DataFrame(snap.get("history", []))
 
         content = build_excel_bytes(df_markets, df_buyers, df_sources, df_insights, df_history)
+        fname = f"shubh_bhoomi_hs{active_hs}_trade_intel.xlsx"
         return Response(
             content=content,
             media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            headers={"Content-Disposition": 'attachment; filename="shubh_bhoomi_trade_intel.xlsx"'},
+            headers={"Content-Disposition": f'attachment; filename="{fname}"'},
         )
 
     if os.path.exists(EXCEL_FILE):

@@ -47,8 +47,8 @@ def _snapshot_to_dataframes(snapshot: dict) -> tuple[str, str, pd.DataFrame, pd.
     market_rows = [
         {
             "Country": m.get("country", ""),
-            "2024 Total Import Value (USD)": m.get("import_value_usd", 0),
-            "Top 3 Supplying Countries (UN Comtrade 2024)": m.get("top_suppliers_text", ""),
+            "Total Import Value (USD)": m.get("import_value_usd", 0),
+            "Top 3 Supplying Countries": m.get("top_suppliers_text", ""),
             "Key End-Use Industries": m.get("end_use", ""),
             "Why Strong Market for Shubh Bhoomi": m.get("market_fit", ""),
         }
@@ -78,24 +78,36 @@ def refresh_ai_insights(
     verify_demo_passcode(x_demo_passcode)
     _ensure_llm_configured()
 
-    if not is_sheets_configured():
-        raise HTTPException(
-            status_code=503,
-            detail="Google Sheets credentials or GOOGLE_SHEET_ID are not configured on the backend.",
-        )
-
+    req_hs = (req.hs_code or "").strip()
+    snapshot = None
     try:
-        snapshot = read_snapshot_from_sheets(force_fresh=True)
-    except Exception as e:
-        raise HTTPException(status_code=502, detail=f"Failed to read Google Sheet: {e}")
+        from app.db.repository import build_db_snapshot_payload
+        from app.db.session import SessionLocal
+        with SessionLocal() as db:
+            snapshot = build_db_snapshot_payload(db, hs_code=req_hs, buyer_limit=300)
+    except Exception:
+        snapshot = None
+
+    if snapshot is None:
+        if not is_sheets_configured():
+            raise HTTPException(
+                status_code=503,
+                detail="No database data found and Google Sheets credentials are not configured.",
+            )
+        try:
+            snapshot = read_snapshot_from_sheets(force_fresh=True, hs_code=req_hs)
+        except Exception as e:
+            raise HTTPException(status_code=502, detail=f"Failed to read Google Sheet: {e}")
 
     if not snapshot.get("markets") and not snapshot.get("buyers"):
         raise HTTPException(
             status_code=400,
-            detail="No market or buyer data found in Google Sheets. Run a research update first.",
+            detail=f"No market or buyer data found for HS {req_hs or 'default'}. Run a research update first.",
         )
 
     hs_code, product_name, df_markets, df_buyers = _snapshot_to_dataframes(snapshot)
+    if req_hs:
+        hs_code = req_hs
     gemini_client = create_gemini_client()
     try:
         payload, model_used = generate_ai_insights_with_fallback(
@@ -116,15 +128,25 @@ def refresh_ai_insights(
     insights_dict = payload.model_dump()
     insights_dict["hs_code"] = hs_code
     insights_dict["product_name"] = product_name
+    insights_dict["period"] = str(snapshot.get("period") or "2024")
     insights_dict["generated_at"] = generated_at
+
+    try:
+        from app.db.repository import save_ai_insight
+        from app.db.session import SessionLocal
+        with SessionLocal() as db:
+            save_ai_insight(db, insights_dict, model_used=model_used)
+    except Exception as e:
+        print(f"[WARN] Could not persist refreshed insight in DB: {e}")
 
     df_insights = build_insights_df(insights_dict)
     synced_to_sheet = False
-    try:
-        update_insights_tab_in_sheets(df_insights)
-        synced_to_sheet = True
-    except Exception as e:
-        print(f"[WARN] Insights generated but Sheet sync failed: {e}")
+    if is_sheets_configured():
+        try:
+            update_insights_tab_in_sheets(df_insights, hs_code=hs_code, product_name=product_name)
+            synced_to_sheet = True
+        except Exception as e:
+            print(f"[WARN] Insights generated but Sheet sync failed: {e}")
 
     return {
         "insights": {
@@ -144,18 +166,19 @@ def refresh_ai_insights(
 def chat_with_ai_agent(req: ChatRequest):
     _ensure_llm_configured()
 
+    req_hs = (req.hs_code or "").strip()
     snapshot = None
     try:
         from app.db.repository import build_db_snapshot_payload
         from app.db.session import SessionLocal
         with SessionLocal() as db:
-            snapshot = build_db_snapshot_payload(db, buyer_limit=300)
+            snapshot = build_db_snapshot_payload(db, hs_code=req_hs, buyer_limit=300)
     except Exception:
         snapshot = None
 
     if snapshot is None and is_sheets_configured():
         try:
-            snapshot = read_snapshot_from_sheets(force_fresh=False)
+            snapshot = read_snapshot_from_sheets(force_fresh=False, hs_code=req_hs)
         except Exception:
             snapshot = None
 

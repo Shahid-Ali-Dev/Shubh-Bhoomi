@@ -91,6 +91,7 @@ async def discover_country_buyers_async(
     h1_client: Optional[httpx.AsyncClient] = None,
     nossl_client: Optional[httpx.AsyncClient] = None,
     global_scrape_sem: Optional[asyncio.Semaphore] = None,
+    custom_sector_terms: str = "",
 ) -> Tuple[List[dict], dict]:
     """
     Hybrid Zero-LLM-First discovery pipeline:
@@ -105,7 +106,13 @@ async def discover_country_buyers_async(
     t0 = time.perf_counter()
     preset = get_hs_preset(hs_code, product_name)
     product_keywords = tuple(preset["product_keywords"])
-    queries = plan_country_queries(country_name, hs_code, product_name, target_buyers=quota)
+    queries = plan_country_queries(
+        country_name,
+        hs_code,
+        product_name,
+        target_buyers=quota,
+        custom_sector_terms=custom_sector_terms,
+    )
     timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
 
     seen_urls: Set[str] = set()
@@ -319,6 +326,7 @@ async def discover_verified_buyers_v2(
     log_fn: Callable[[str], None] = print,
     on_country_done: Optional[Callable[[str, List[dict], dict, int, int], None]] = None,
     on_stage_progress: Optional[Callable[[str], None]] = None,
+    custom_sector_terms: str = "",
 ) -> Tuple[pd.DataFrame, List[dict], dict]:
     """
     Runs hybrid zero-LLM-first buyer discovery concurrently across target countries
@@ -407,6 +415,7 @@ async def discover_verified_buyers_v2(
                             h1_client=h1_client,
                             nossl_client=nossl_client,
                             global_scrape_sem=global_scrape_sem,
+                            custom_sector_terms=custom_sector_terms,
                         )
                     all_records.extend(rows)
                     country_metrics.append(met)
