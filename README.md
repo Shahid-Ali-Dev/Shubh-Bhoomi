@@ -11,15 +11,9 @@ An end-to-end **B2B export intelligence, machine learning lead scoring, trade de
 
 ## Demo Video
 
-> **TODO: Add walkthrough video link here**
->
-> Replace the placeholder block below with your YouTube / Loom / MP4 walkthrough link once recorded:
->
 > ```markdown
-> [![Shubh Bhoomi v2.5 Demo Video](docs/demo-thumbnail.png)](https://YOUR-DEMO-VIDEO-URL)
+> [![Shubh Bhoomi v2.5 Demo Video](docs/demo-thumbnail.png)](https://drive.google.com/file/d/1f9uExJVIJ9-Ob80SMrb-MifkhfcSNV08/view?usp=drive_link)
 > ```
->
-> **Suggested 2–3 min demo flow:** Overview & multi-select CRM → `Ctrl/Cmd+K` quick copy → Leads Explorer noise cleanup & AI Site Research → ML Studio Labeling Deck & What-If Simulator → Forecasts 80% CI fan chart & AI Trade Brief → Outreach Draft Studio AI rewrites & WhatsApp opener → Split-pane Inbox reply triage.
 
 ---
 
