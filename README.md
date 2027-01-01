@@ -11,9 +11,9 @@ An end-to-end **B2B export intelligence, machine learning lead scoring, trade de
 
 ## Demo Video
 
-> ```markdown
-> [![Shubh Bhoomi v2.5 Demo Video](docs/demo-thumbnail.png)](https://drive.google.com/file/d/1f9uExJVIJ9-Ob80SMrb-MifkhfcSNV08/view?usp=drive_link)
-> ```
+[![Shubh Bhoomi v2.5 Demo Video](backend/docs/demo-thumbnail.png)](https://drive.google.com/file/d/1f9uExJVIJ9-Ob80SMrb-MifkhfcSNV08/view?usp=drive_link)
+
+[▶ Watch the full walkthrough on Google Drive](https://drive.google.com/file/d/1f9uExJVIJ9-Ob80SMrb-MifkhfcSNV08/view?usp=drive_link)
 
 ---
 
