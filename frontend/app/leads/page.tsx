@@ -34,6 +34,7 @@ import {
 } from "lucide-react";
 import BulkSendModal from "@/components/BulkSendModal";
 import PasscodeInput from "@/components/PasscodeInput";
+import { useProduct } from "@/components/ProductContext";
 import QuickEmailDraftModal from "@/components/QuickEmailDraftModal";
 import RescrapeIssuesModal from "@/components/RescrapeIssuesModal";
 import CopyButton from "@/components/shell/CopyButton";
@@ -120,6 +121,7 @@ function fullContactSnippet(b: DbBuyerItem): string {
 
 export default function LeadsExplorerPage() {
   const { notify } = useToast();
+  const { activeHsCode, hydrated } = useProduct();
   const searchRef = useRef<HTMLInputElement | null>(null);
   const tableTopRef = useRef<HTMLDivElement | null>(null);
 
@@ -235,7 +237,17 @@ export default function LeadsExplorerPage() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
+  // Reset page when switching active HS commodity
+  useEffect(() => {
+    const t = window.setTimeout(() => {
+      setPage(1);
+      setSelectedIds([]);
+    }, 0);
+    return () => window.clearTimeout(t);
+  }, [activeHsCode]);
+
   const load = useCallback(async () => {
+    if (!hydrated) return;
     setLoading(true);
     setError("");
     try {
@@ -243,6 +255,7 @@ export default function LeadsExplorerPage() {
         fetchDbBuyers({
           page,
           limit,
+          hs_code: activeHsCode || undefined,
           search: search || undefined,
           country: country || undefined,
           ml_tier: mlTier || undefined,
@@ -251,7 +264,7 @@ export default function LeadsExplorerPage() {
           sort_by: sortBy,
           sort_dir: sortDir,
         }),
-        fetchBuyerStats(),
+        fetchBuyerStats(activeHsCode),
       ]);
       setItems(res.items);
       setTotal(res.total);
@@ -262,7 +275,7 @@ export default function LeadsExplorerPage() {
     } finally {
       setLoading(false);
     }
-  }, [page, limit, search, country, mlTier, hasEmail, quickFilter, sortBy, sortDir]);
+  }, [hydrated, page, limit, activeHsCode, search, country, mlTier, hasEmail, quickFilter, sortBy, sortDir]);
 
   useEffect(() => {
     const t = window.setTimeout(() => void load(), 0);

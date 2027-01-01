@@ -4,6 +4,7 @@ import type {
   HealthResponse,
   JobStatusResponse,
   PresetsResponse,
+  ProductSummary,
   RefreshInsightsResponse,
   SnapshotResponse,
   UpdateRequestPayload,
@@ -68,13 +69,30 @@ async function parseErrorDetail(resp: Response, fallback: string): Promise<strin
   }
 }
 
-export async function fetchSnapshot(fresh = false): Promise<SnapshotResponse> {
-  const url = fresh ? "/api/snapshot?fresh=1" : "/api/snapshot";
+export async function fetchSnapshot(
+  fresh = false,
+  hsCode = ""
+): Promise<SnapshotResponse> {
+  const qs = new URLSearchParams();
+  if (fresh) qs.set("fresh", "1");
+  if (hsCode.trim()) qs.set("hs_code", hsCode.trim());
+  const url = qs.toString() ? `/api/snapshot?${qs.toString()}` : "/api/snapshot";
   const resp = await fetch(url, { cache: "no-store" });
   if (!resp.ok) {
     throw new Error(await parseErrorDetail(resp, "Unable to load saved Google Sheet snapshot"));
   }
   return (await resp.json()) as SnapshotResponse;
+}
+
+export async function fetchProducts(): Promise<ProductSummary[]> {
+  try {
+    const resp = await fetch(`${BACKEND_BASE_URL}/api/products`, { cache: "no-store" });
+    if (!resp.ok) return [];
+    const data = (await resp.json()) as { items?: ProductSummary[] };
+    return Array.isArray(data.items) ? data.items : [];
+  } catch {
+    return [];
+  }
 }
 
 export async function fetchPresets(): Promise<PresetsResponse> {
@@ -105,7 +123,8 @@ export async function pingBackendHealth(timeoutMs = 75000): Promise<HealthRespon
 
 export async function refreshAiInsights(
   passcode: string,
-  focusPrompt = ""
+  focusPrompt = "",
+  hsCode = ""
 ): Promise<RefreshInsightsResponse> {
   const resp = await fetch(`${BACKEND_BASE_URL}/api/insights/refresh`, {
     method: "POST",
@@ -113,7 +132,7 @@ export async function refreshAiInsights(
       "Content-Type": "application/json",
       "X-Demo-Passcode": passcode,
     },
-    body: JSON.stringify({ focus_prompt: focusPrompt }),
+    body: JSON.stringify({ hs_code: hsCode, focus_prompt: focusPrompt }),
   });
   if (!resp.ok) {
     throw new Error(await parseErrorDetail(resp, "Could not regenerate AI recommendations"));
@@ -123,6 +142,7 @@ export async function refreshAiInsights(
 
 export async function sendAiChatMessage(payload: {
   message: string;
+  hs_code?: string;
   history: { role: "user" | "assistant"; content: string }[];
   snapshot_context?: SnapshotResponse | null;
 }): Promise<ChatApiResponse> {
@@ -179,8 +199,9 @@ export async function fetchJobStatus(jobId: string): Promise<JobStatusResponse> 
   return (await resp.json()) as JobStatusResponse;
 }
 
-export async function downloadExcelFile(): Promise<void> {
-  const resp = await fetch(`${BACKEND_BASE_URL}/api/export/xlsx`, { cache: "no-store" });
+export async function downloadExcelFile(hsCode = ""): Promise<void> {
+  const qs = hsCode.trim() ? `?hs_code=${encodeURIComponent(hsCode.trim())}` : "";
+  const resp = await fetch(`${BACKEND_BASE_URL}/api/export/xlsx${qs}`, { cache: "no-store" });
   if (!resp.ok) {
     throw new Error(await parseErrorDetail(resp, "Excel export failed"));
   }
@@ -188,7 +209,9 @@ export async function downloadExcelFile(): Promise<void> {
   const objectUrl = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = objectUrl;
-  link.download = "shubh_bhoomi_trade_intel.xlsx";
+  link.download = hsCode.trim()
+    ? `shubh_bhoomi_hs${hsCode.trim()}_trade_intel.xlsx`
+    : "shubh_bhoomi_trade_intel.xlsx";
   document.body.appendChild(link);
   link.click();
   link.remove();

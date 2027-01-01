@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import AiCopilotDrawer from "@/components/AiCopilotDrawer";
 import AiMascot from "@/components/AiMascot";
+import { ProductProvider, ProductSwitcher, useProduct } from "@/components/ProductContext";
 import { fetchSnapshot, pingBackendHealth } from "@/lib/api";
 import type { BackendStatus, SnapshotResponse } from "@/lib/types";
 import { type NavSummaryCounts, fetchNavSummary } from "@/lib/v2-api";
@@ -44,6 +45,7 @@ const MOBILE_PRIMARY = [
 function ShellInner({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const { notify } = useToast();
+  const { activeHsCode, hydrated } = useProduct();
   const [counts, setCounts] = useState<NavSummaryCounts | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
@@ -56,13 +58,14 @@ function ShellInner({ children }: { children: React.ReactNode }) {
   const isHome = pathname === "/";
 
   const loadCounts = useCallback(async () => {
+    if (!hydrated) return;
     try {
-      const c = await fetchNavSummary();
+      const c = await fetchNavSummary(activeHsCode);
       setCounts(c);
     } catch {
       // silent if API sleeping
     }
-  }, []);
+  }, [hydrated, activeHsCode]);
 
   const checkHealth = useCallback(async () => {
     setBackendStatus("checking");
@@ -76,13 +79,17 @@ function ShellInner({ children }: { children: React.ReactNode }) {
   }, [pathname]);
 
   useEffect(() => {
-    const t = window.setTimeout(() => void loadCounts(), 0);
+    if (!hydrated) return;
+    const t = window.setTimeout(() => {
+      setCounts(null);
+      void loadCounts();
+    }, 0);
     const id = window.setInterval(() => void loadCounts(), 45000);
     return () => {
       window.clearTimeout(t);
       window.clearInterval(id);
     };
-  }, [loadCounts, pathname]);
+  }, [hydrated, activeHsCode, loadCounts, pathname]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -102,11 +109,11 @@ function ShellInner({ children }: { children: React.ReactNode }) {
       setAiOpen(true);
       setMoreOpen(false);
       if (backendStatus !== "ready") void checkHealth();
-      if (!snapshot) {
-        fetchSnapshot(false).then(setSnapshot).catch(() => {});
+      if (!snapshot || snapshot.hs_code !== activeHsCode) {
+        fetchSnapshot(false, activeHsCode).then(setSnapshot).catch(() => {});
       }
     },
-    [backendStatus, checkHealth, snapshot]
+    [backendStatus, checkHealth, snapshot, activeHsCode]
   );
 
   const getBadge = (href: string): number => {
@@ -173,6 +180,7 @@ function ShellInner({ children }: { children: React.ReactNode }) {
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5">
+            <ProductSwitcher />
             <button
               type="button"
               onClick={() => setPaletteOpen(true)}
@@ -366,6 +374,7 @@ function ShellInner({ children }: { children: React.ReactNode }) {
           open={aiOpen}
           onClose={() => setAiOpen(false)}
           snapshot={snapshot}
+          hsCode={activeHsCode}
           backendStatus={backendStatus}
           onRetryBackend={() => void checkHealth()}
           pendingPrompt={pendingPrompt}
@@ -380,7 +389,9 @@ function ShellInner({ children }: { children: React.ReactNode }) {
 export default function AppShell({ children }: { children: React.ReactNode }) {
   return (
     <ToastProvider>
-      <ShellInner>{children}</ShellInner>
+      <ProductProvider>
+        <ShellInner>{children}</ShellInner>
+      </ProductProvider>
     </ToastProvider>
   );
 }

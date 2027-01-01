@@ -26,6 +26,7 @@ import AiMascot from "./AiMascot";
 
 interface AiInsightsPanelProps {
   insights: InsightsData | null;
+  hsCode?: string;
   backendStatus: BackendStatus;
   passcodeRequired: boolean;
   onOpenUpdateDialog: () => void;
@@ -37,6 +38,7 @@ interface AiInsightsPanelProps {
 
 export default function AiInsightsPanel({
   insights,
+  hsCode = "",
   backendStatus,
   passcodeRequired,
   onOpenUpdateDialog,
@@ -60,7 +62,7 @@ export default function AiInsightsPanel({
     setError("");
     setRefreshing(true);
     try {
-      const res = await refreshAiInsights(codeToUse, angle);
+      const res = await refreshAiInsights(codeToUse, angle, hsCode);
       if (codeToUse) setStoredPasscode(codeToUse);
       onInsightsUpdated(res.insights);
       setLastModel(res.model_used);
@@ -180,7 +182,7 @@ export default function AiInsightsPanel({
                 AI Go-To-Market Recommendations
               </h2>
               <p className="mt-0.5 text-xs text-slate-600">
-                No AI strategy tab (<code className="rounded bg-white px-1 py-0.5">4_AI_Insights</code>) is saved in your Google Sheet yet.
+                No AI strategy tab (<code className="rounded bg-white px-1 py-0.5">{hsCode ? `${hsCode}_*_Insights` : "Insights"}</code>) is saved for this HS code yet.
                 {backendReady
                   ? " Generate it directly from your active Sheet data or run a full pipeline update."
                   : " Wake the backend API to generate AI insights."}

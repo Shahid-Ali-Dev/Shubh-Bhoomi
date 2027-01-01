@@ -66,10 +66,26 @@ export interface KpiSummary {
   direct_contact_pct: number;
 }
 
+export interface ProductSummary {
+  hs_code: string;
+  label: string;
+  product_name: string;
+  sector_terms?: string;
+  google_sheet_id?: string;
+  sheet_url?: string;
+  buyers_count: number;
+  markets_count: number;
+  latest_period?: string;
+  last_updated?: string;
+}
+
 export interface SnapshotResponse {
   sheet_url: string;
   last_updated: string;
+  hs_code?: string;
+  period?: string;
   active_product: string;
+  available_products?: ProductSummary[];
   kpis: KpiSummary;
   markets: MarketRow[];
   buyers: BuyerRow[];
@@ -93,6 +109,8 @@ export interface PresetsResponse {
 export interface UpdateRequestPayload {
   hs_code: string;
   product_name: string;
+  sector_terms?: string;
+  custom_sheet_id?: string;
   period: string;
   selection_mode: "focus_markets" | "global_top_n";
   top_n_countries: number;

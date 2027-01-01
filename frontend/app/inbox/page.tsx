@@ -23,6 +23,7 @@ import {
   X,
 } from "lucide-react";
 import PasscodeInput from "@/components/PasscodeInput";
+import { useProduct } from "@/components/ProductContext";
 import CopyButton from "@/components/shell/CopyButton";
 import {
   ConfirmDialog,
@@ -82,6 +83,8 @@ function relTime(iso?: string | null): string {
 
 export default function InboxHistoryPage() {
   const { notify } = useToast();
+  const { activeHsCode, hydrated } = useProduct();
+  const [scopeAllHs, setScopeAllHs] = useState(false);
   const [tab, setTab] = useState<"threads" | "timeline" | "suppression">("threads");
   const [passcode, setPasscode] = useState("");
 
@@ -140,10 +143,12 @@ export default function InboxHistoryPage() {
   }, [searchInput]);
 
   const loadThreads = useCallback(async () => {
+    if (!hydrated) return;
     setLoadingThreads(true);
     try {
       const [tRes, sRes] = await Promise.all([
         fetchInboxThreads({
+          hs_code: scopeAllHs ? undefined : activeHsCode,
           filter_status: filterStatus || undefined,
           search: search || undefined,
           campaign_id: campaignId || undefined,
@@ -159,13 +164,15 @@ export default function InboxHistoryPage() {
       setSuppression(sRes.items);
       if (tRes.items.length > 0 && !tRes.items.some((x) => x.id === selectedId)) {
         setSelectedId(tRes.items[0].id);
+      } else if (tRes.items.length === 0) {
+        setSelectedId(null);
       }
     } catch (err) {
       notify(err instanceof Error ? err.message : "Could not load inbox.", "error");
     } finally {
       setLoadingThreads(false);
     }
-  }, [filterStatus, search, campaignId, country, onlyWarnings, sortBy, selectedId, notify]);
+  }, [hydrated, scopeAllHs, activeHsCode, filterStatus, search, campaignId, country, onlyWarnings, sortBy, selectedId, notify]);
 
   const loadEvents = useCallback(async () => {
     setLoadingEvents(true);
@@ -335,7 +342,7 @@ export default function InboxHistoryPage() {
         <KpiStripSkeleton count={5} />
       ) : (
         <KpiRibbon count={5}>
-          <KpiCard label="Total Threads" value={totalCount} sub="All campaigns" icon={Mail} tone="navy" onClick={() => { setTab("threads"); setFilterStatus(""); }} />
+          <KpiCard label="Total Threads" value={totalCount} sub={scopeAllHs ? "All campaigns" : `HS ${activeHsCode}`} icon={Mail} tone="navy" onClick={() => { setTab("threads"); setFilterStatus(""); }} />
           <KpiCard label="Active / Waiting" value={activeCount} sub="Follow-ups queued" icon={Clock} tone="blue" onClick={() => { setTab("threads"); setFilterStatus("waiting_gap"); }} />
           <KpiCard label="Replied" value={repliedCount} sub={totalCount ? `${Math.round((repliedCount / totalCount) * 100)}% rate` : "0%"} icon={MessageSquareReply} tone="emerald" onClick={() => { setTab("threads"); setFilterStatus("replied"); }} />
           <KpiCard label="Done 5/5" value={statusCounts.completed_no_reply || 0} sub="Auto-stopped" icon={History} tone="teal" onClick={() => { setTab("threads"); setFilterStatus("completed_no_reply"); }} />
@@ -364,7 +371,25 @@ export default function InboxHistoryPage() {
           </button>
         ))}
         </div>
-        <RefreshingPill show={(loadingThreads && threads.length > 0) || (tab === "timeline" && loadingEvents && events.length > 0)} />
+        <div className="flex items-center gap-2">
+          <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-[11px] font-semibold">
+            <button
+              type="button"
+              onClick={() => setScopeAllHs(false)}
+              className={`rounded-md px-2.5 py-1 transition ${!scopeAllHs ? "bg-[#0F766E] text-white" : "text-slate-600 hover:text-slate-900"}`}
+            >
+              HS {activeHsCode}
+            </button>
+            <button
+              type="button"
+              onClick={() => setScopeAllHs(true)}
+              className={`rounded-md px-2.5 py-1 transition ${scopeAllHs ? "bg-[#0F766E] text-white" : "text-slate-600 hover:text-slate-900"}`}
+            >
+              All HS
+            </button>
+          </div>
+          <RefreshingPill show={(loadingThreads && threads.length > 0) || (tab === "timeline" && loadingEvents && events.length > 0)} />
+        </div>
       </div>
 
       {/* TAB 1: SPLIT-PANE CONVERSATIONS */}

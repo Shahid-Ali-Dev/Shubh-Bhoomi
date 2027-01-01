@@ -32,8 +32,9 @@ import { useBodyScrollLock } from "./shell/useBodyScrollLock";
 interface UpdateConfigDialogProps {
   open: boolean;
   presetsData: PresetsResponse;
+  activeHsCode?: string;
   onClose: () => void;
-  onCompleted: () => Promise<void>;
+  onCompleted: (completedHsCode?: string) => Promise<void>;
   onJobUpdate?: (job: JobStatusResponse | null) => void;
   onBackendStatusChange?: (status: BackendStatus, passcodeRequired?: boolean) => void;
 }
@@ -47,15 +48,18 @@ function formatElapsed(totalSeconds: number): string {
 export default function UpdateConfigDialog({
   open,
   presetsData,
+  activeHsCode,
   onClose,
   onCompleted,
   onJobUpdate,
   onBackendStatusChange,
 }: UpdateConfigDialogProps) {
-  const [selectedHs, setSelectedHs] = useState("281511");
+  const [selectedHs, setSelectedHs] = useState(activeHsCode || "281511");
   const [useCustomHs, setUseCustomHs] = useState(false);
   const [customHs, setCustomHs] = useState("");
   const [customProductName, setCustomProductName] = useState("");
+  const [customSectorTerms, setCustomSectorTerms] = useState("");
+  const [customSheetUrl, setCustomSheetUrl] = useState("");
   const [period, setPeriod] = useState("2024");
   const [selectionMode, setSelectionMode] = useState<"focus_markets" | "global_top_n">(
     "focus_markets"
@@ -102,10 +106,18 @@ export default function UpdateConfigDialog({
     });
   };
 
-  // Wake Render free tier in the background whenever the dialog opens
+  // Wake Render free tier in the background whenever the dialog opens & align default HS
   useEffect(() => {
     if (!open) return;
     let active = true;
+    const isPreset = presetsData.presets.some((p) => p.hs_code === activeHsCode);
+    const alignTimer = setTimeout(() => {
+      if (!active || !activeHsCode) return;
+      if (isPreset) {
+        setUseCustomHs(false);
+        setSelectedHs(activeHsCode);
+      }
+    }, 0);
     pingBackendHealth().then((health) => {
       if (!active) return;
       const saved = getStoredPasscode();
@@ -116,8 +128,9 @@ export default function UpdateConfigDialog({
     });
     return () => {
       active = false;
+      clearTimeout(alignTimer);
     };
-  }, [open, onBackendStatusChange]);
+  }, [open, activeHsCode, presetsData.presets, onBackendStatusChange]);
 
   // Close / minimize cleanly on Escape
   useEffect(() => {
@@ -179,6 +192,8 @@ export default function UpdateConfigDialog({
     const payload: UpdateRequestPayload = {
       hs_code: hsCode,
       product_name: useCustomHs ? customProductName.trim() : "",
+      sector_terms: useCustomHs ? customSectorTerms.trim() : "",
+      custom_sheet_id: customSheetUrl.trim() || undefined,
       period,
       selection_mode: selectionMode,
       top_n_countries: topNCountries,
@@ -210,7 +225,7 @@ export default function UpdateConfigDialog({
           if (updated.status === "completed") {
             if (pollRef.current) clearInterval(pollRef.current);
             pollRef.current = null;
-            await onCompletedRef.current();
+            await onCompletedRef.current(hsCode);
           } else if (updated.status === "failed") {
             if (pollRef.current) clearInterval(pollRef.current);
             pollRef.current = null;
@@ -346,25 +361,43 @@ export default function UpdateConfigDialog({
                   })}
                 </div>
               ) : (
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div className="space-y-2.5">
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                    <input
+                      type="text"
+                      value={customHs}
+                      onChange={(e) => setCustomHs(e.target.value.replace(/\D/g, ""))}
+                      placeholder="e.g., 284019"
+                      maxLength={6}
+                      inputMode="numeric"
+                      className="w-full rounded-lg border border-slate-200 px-3 py-2 text-xs focus:border-[#1B365D] focus:outline-none"
+                    />
+                    <input
+                      type="text"
+                      value={customProductName}
+                      onChange={(e) => setCustomProductName(e.target.value)}
+                      placeholder="Product name (e.g., Disodium Tetraborate)"
+                      className="w-full rounded-lg border border-slate-200 px-3 py-2 text-xs focus:border-[#1B365D] focus:outline-none sm:col-span-2"
+                    />
+                  </div>
                   <input
                     type="text"
-                    value={customHs}
-                    onChange={(e) => setCustomHs(e.target.value.replace(/\D/g, ""))}
-                    placeholder="e.g., 284019"
-                    maxLength={6}
-                    inputMode="numeric"
+                    value={customSectorTerms}
+                    onChange={(e) => setCustomSectorTerms(e.target.value)}
+                    placeholder="Target end-use sectors (optional, e.g., glass manufacturing, ceramic tiles, fertilizers)"
                     className="w-full rounded-lg border border-slate-200 px-3 py-2 text-xs focus:border-[#1B365D] focus:outline-none"
-                  />
-                  <input
-                    type="text"
-                    value={customProductName}
-                    onChange={(e) => setCustomProductName(e.target.value)}
-                    placeholder="Product name (e.g., Disodium Tetraborate)"
-                    className="w-full rounded-lg border border-slate-200 px-3 py-2 text-xs focus:border-[#1B365D] focus:outline-none sm:col-span-2"
                   />
                 </div>
               )}
+              <div className="mt-2.5">
+                <input
+                  type="text"
+                  value={customSheetUrl}
+                  onChange={(e) => setCustomSheetUrl(e.target.value)}
+                  placeholder="Optional standalone Google Sheet URL/ID (leave blank to use master multi-tab Sheet)"
+                  className="w-full rounded-lg border border-dashed border-slate-300 bg-slate-50/70 px-3 py-1.5 text-[11px] text-slate-700 placeholder:text-slate-400 focus:border-[#0F766E] focus:bg-white focus:outline-none"
+                />
+              </div>
             </div>
 
             {/* Selection Mode & Year */}

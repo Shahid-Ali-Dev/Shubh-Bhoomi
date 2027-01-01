@@ -33,6 +33,7 @@ import BuyersTable from "./BuyersTable";
 import ChartsGrid from "./ChartsGrid";
 import KpiStrip from "./KpiStrip";
 import MarketCards from "./MarketCards";
+import { useProduct } from "./ProductContext";
 import SourcesHistoryTabs from "./SourcesHistoryTabs";
 import TopBar, { type DashboardExportFormat } from "./TopBar";
 import UpdateConfigDialog from "./UpdateConfigDialog";
@@ -69,6 +70,7 @@ function DashboardSkeleton() {
 }
 
 export default function DashboardClient() {
+  const { activeHsCode, hydrated, setActiveHsCode, refreshProducts } = useProduct();
   const [snapshot, setSnapshot] = useState<SnapshotResponse | null>(null);
   const [presetsData, setPresetsData] = useState<PresetsResponse>(DEFAULT_PRESETS);
   const [loading, setLoading] = useState(true);
@@ -118,12 +120,13 @@ export default function DashboardClient() {
   }, []);
 
   const loadSnapshot = useCallback(
-    async (fresh = false, toastMessage?: string) => {
+    async (fresh = false, toastMessage?: string, hsOverride?: string) => {
+      const targetHs = hsOverride ?? activeHsCode;
       try {
         if (fresh) setRefreshing(true);
         else setLoading(true);
         setError("");
-        const data = await fetchSnapshot(fresh);
+        const data = await fetchSnapshot(fresh, targetHs);
         setSnapshot(data);
         if (toastMessage) notify(toastMessage);
       } catch (err) {
@@ -133,12 +136,15 @@ export default function DashboardClient() {
         setRefreshing(false);
       }
     },
-    [notify]
+    [notify, activeHsCode]
   );
 
   useEffect(() => {
+    if (!hydrated) return;
     let active = true;
-    fetchSnapshot(false)
+    setLoading(true);
+    setSnapshot(null);
+    fetchSnapshot(false, activeHsCode)
       .then((data) => {
         if (!active) return;
         setSnapshot(data);
@@ -152,6 +158,13 @@ export default function DashboardClient() {
         if (active) setLoading(false);
       });
 
+    return () => {
+      active = false;
+    };
+  }, [activeHsCode, hydrated]);
+
+  useEffect(() => {
+    let active = true;
     fetchPresets().then((data) => {
       if (active) setPresetsData(data);
     });
@@ -186,8 +199,8 @@ export default function DashboardClient() {
       try {
         setExporting(true);
         setError("");
-        await downloadExcelFile();
-        notify("Downloaded formatted Excel workbook (.xlsx).");
+        await downloadExcelFile(activeHsCode);
+        notify(`Downloaded formatted Excel workbook for HS ${activeHsCode}.`);
       } catch (err) {
         setError(err instanceof Error ? err.message : "Excel download failed.");
       } finally {
@@ -305,6 +318,7 @@ export default function DashboardClient() {
             <ChartsGrid markets={snapshot.markets} buyers={snapshot.buyers} />
             <AiInsightsPanel
               insights={snapshot.insights}
+              hsCode={activeHsCode}
               backendStatus={backendStatus}
               passcodeRequired={passcodeRequired}
               onOpenUpdateDialog={() => setDialogOpen(true)}
@@ -399,11 +413,15 @@ export default function DashboardClient() {
       <UpdateConfigDialog
         open={dialogOpen}
         presetsData={presetsData}
+        activeHsCode={activeHsCode}
         onClose={() => setDialogOpen(false)}
         onJobUpdate={setActiveJob}
         onBackendStatusChange={handleBackendStatusChange}
-        onCompleted={async () => {
-          await loadSnapshot(true, "Research update complete — dashboard synced.");
+        onCompleted={async (completedHs) => {
+          const nextHs = completedHs || activeHsCode;
+          if (nextHs !== activeHsCode) setActiveHsCode(nextHs);
+          await refreshProducts();
+          await loadSnapshot(true, `Research update complete for HS ${nextHs} — dashboard synced.`, nextHs);
         }}
       />
 
@@ -411,6 +429,7 @@ export default function DashboardClient() {
         open={chatOpen}
         onClose={() => setChatOpen(false)}
         snapshot={snapshot}
+        hsCode={activeHsCode}
         backendStatus={backendStatus}
         onRetryBackend={() => void checkBackendHealth()}
         pendingPrompt={pendingChatPrompt}

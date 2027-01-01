@@ -23,6 +23,7 @@ import DraftStudioPanel, {
   type DraftStudioSendTarget,
 } from "@/components/DraftStudioPanel";
 import PasscodeInput from "@/components/PasscodeInput";
+import { useProduct } from "@/components/ProductContext";
 import TestEmailModal from "@/components/TestEmailModal";
 import CopyButton from "@/components/shell/CopyButton";
 import {
@@ -64,16 +65,31 @@ import {
 
 export default function OutreachPage() {
   const { notify } = useToast();
+  const { activeHsCode, hydrated, activeProduct, products } = useProduct();
+  const [scopeAllHs, setScopeAllHs] = useState(false);
   const [campaigns, setCampaigns] = useState<OutreachCampaign[]>([]);
   const [passcode, setPasscode] = useState("");
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
-  const [useLlm, setUseLlm] = useState(true);
+  const [useLlm, setUseLlm] = useState(false);
+  const [batchLimit, setBatchLimit] = useState<number>(100);
+  const [includeFlagged, setIncludeFlagged] = useState(false);
 
   // Create campaign modal
   const [newOpen, setNewOpen] = useState(false);
-  const [name, setName] = useState("HS 281511 — Africa Outreach Batch");
-  const [hsCode, setHsCode] = useState("281511");
+  const [name, setName] = useState(`HS ${activeHsCode || "281511"} — Africa Outreach Batch`);
+  const [hsCode, setHsCode] = useState(activeHsCode || "281511");
+  const [autoEnrollOnCreate, setAutoEnrollOnCreate] = useState(true);
+
+  useEffect(() => {
+    const t = window.setTimeout(() => {
+      if (activeHsCode) {
+        setHsCode(activeHsCode);
+        setName(`HS ${activeHsCode} — ${activeProduct?.label || "Export"} Outreach Batch`);
+      }
+    }, 0);
+    return () => window.clearTimeout(t);
+  }, [activeHsCode, activeProduct?.label]);
   const [tone, setTone] = useState("direct_peer");
   const [language, setLanguage] = useState("en");
   const [minGap, setMinGap] = useState(2);
@@ -93,6 +109,10 @@ export default function OutreachPage() {
   const [activeCampaignId, setActiveCampaignId] = useState<number | null>(null);
   const [reviewOpen, setReviewOpen] = useState(false);
   const [sequences, setSequences] = useState<OutreachSequence[]>([]);
+  const [seqPage, setSeqPage] = useState(1);
+  const [seqPages, setSeqPages] = useState(1);
+  const [seqTotal, setSeqTotal] = useState(0);
+  const [seqSearch, setSeqSearch] = useState("");
   const [seqLoading, setSeqLoading] = useState(false);
   const [selectedSeqId, setSelectedSeqId] = useState<number | null>(null);
   const [aiBusyId, setAiBusyId] = useState<number | null>(null);
@@ -108,15 +128,26 @@ export default function OutreachPage() {
   }, []);
 
   const load = useCallback(async () => {
+    if (!hydrated) return;
+    setLoading(true);
     try {
-      const res = await fetchCampaigns();
+      const res = await fetchCampaigns(scopeAllHs ? "" : activeHsCode);
       setCampaigns(res.items);
+      // Reset stale Draft Studio state if active campaign is outside this HS scope
+      if (activeCampaignId && !res.items.some((c) => c.id === activeCampaignId)) {
+        setActiveCampaignId(null);
+        setSequences([]);
+        setSelectedSeqId(null);
+        setSeqTotal(0);
+        setSeqPage(1);
+        setSeqPages(1);
+      }
     } catch (err) {
       notify(err instanceof Error ? err.message : "Could not load campaigns.", "error");
     } finally {
       setLoading(false);
     }
-  }, [notify]);
+  }, [hydrated, scopeAllHs, activeHsCode, activeCampaignId, notify]);
 
   useEffect(() => {
     const t = window.setTimeout(() => void load(), 0);
@@ -124,11 +155,18 @@ export default function OutreachPage() {
   }, [load]);
 
   const loadSequencesFor = useCallback(
-    async (campaignId: number) => {
+    async (campaignId: number, pageNum = 1, searchStr = "") => {
       setSeqLoading(true);
       try {
-        const res = await fetchCampaignSequences(campaignId);
+        const res = await fetchCampaignSequences(campaignId, {
+          page: pageNum,
+          limit: 25,
+          search: searchStr,
+        });
         setSequences(res.items);
+        setSeqPage(res.page || 1);
+        setSeqPages(res.pages || 1);
+        setSeqTotal(res.total ?? res.items.length);
         setSelectedSeqId((prev) =>
           prev && res.items.some((s) => s.id === prev) ? prev : (res.items[0]?.id ?? null)
         );
@@ -143,19 +181,30 @@ export default function OutreachPage() {
 
   // Auto-load the first campaign that has enrolled buyers into the inline Draft Studio
   useEffect(() => {
-    if (!campaigns.length) return;
+    if (!campaigns.length) {
+      const t = window.setTimeout(() => {
+        setSequences([]);
+        setSelectedSeqId(null);
+        setSeqTotal(0);
+      }, 0);
+      return () => window.clearTimeout(t);
+    }
     const validActive =
       activeCampaignId && campaigns.some((c) => c.id === activeCampaignId && c.analytics.total_sequences > 0)
         ? activeCampaignId
         : (campaigns.find((c) => c.analytics.total_sequences > 0)?.id ?? null);
     if (!validActive) return;
     if (validActive !== activeCampaignId) {
-      const t = window.setTimeout(() => setActiveCampaignId(validActive), 0);
+      const t = window.setTimeout(() => {
+        setActiveCampaignId(validActive);
+        setSeqPage(1);
+        setSeqSearch("");
+      }, 0);
       return () => window.clearTimeout(t);
     }
-    const t = window.setTimeout(() => void loadSequencesFor(validActive), 0);
+    const t = window.setTimeout(() => void loadSequencesFor(validActive, seqPage, seqSearch), 220);
     return () => window.clearTimeout(t);
-  }, [campaigns, activeCampaignId, loadSequencesFor]);
+  }, [campaigns, activeCampaignId, seqPage, seqSearch, loadSequencesFor]);
 
   const openSenderModal = async () => {
     try {
@@ -202,7 +251,19 @@ export default function OutreachPage() {
         passcode
       );
       setNewOpen(false);
-      notify(`Created "${res.name}" — next click "Enroll & Draft" to generate personalized emails.`, "success");
+      if (autoEnrollOnCreate) {
+        const enrolled = await enrollCampaign(res.id, passcode, useLlm, undefined, {
+          autoSelectLimit: batchLimit,
+          includeFlagged,
+        });
+        notify(
+          `Created "${res.name}" & drafted ${enrolled.enrolled} buyer(s) (${enrolled.skipped.length} skipped).`,
+          "success"
+        );
+        setActiveCampaignId(res.id);
+      } else {
+        notify(`Created "${res.name}" — click "Enroll & Draft" when ready.`, "success");
+      }
       await load();
     } catch (err) {
       notify(err instanceof Error ? err.message : "Create failed.", "error");
@@ -415,13 +476,48 @@ export default function OutreachPage() {
         </KpiRibbon>
       )}
 
-      {/* AI Draft Mode Toggle */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs">
-        <label className="inline-flex cursor-pointer items-center gap-2 text-slate-700">
-          <input type="checkbox" checked={useLlm} onChange={(e) => setUseLlm(e.target.checked)} className="accent-[#0F766E]" />
-          <Wand2 className="h-3.5 w-3.5 text-[#0F766E]" />
-          <span>Use Gemini / Groq AI when enrolling buyers (auto-falls back to person-aware industry templates)</span>
-        </label>
+      {/* HS Scope, AI Draft Mode & Enroll Batch Controls */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs">
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-[11px] font-semibold">
+            <button
+              type="button"
+              onClick={() => setScopeAllHs(false)}
+              className={`rounded-md px-2.5 py-1 transition ${!scopeAllHs ? "bg-[#1B365D] text-white" : "text-slate-600 hover:text-slate-900"}`}
+            >
+              HS {activeHsCode}
+            </button>
+            <button
+              type="button"
+              onClick={() => setScopeAllHs(true)}
+              className={`rounded-md px-2.5 py-1 transition ${scopeAllHs ? "bg-[#1B365D] text-white" : "text-slate-600 hover:text-slate-900"}`}
+            >
+              All HS
+            </button>
+          </div>
+          <label className="inline-flex cursor-pointer items-center gap-1.5 text-slate-700" title="Leave unchecked for instant zero-LLM industry-tailored templates; click AI Rewrite on any draft you want to polish">
+            <input type="checkbox" checked={useLlm} onChange={(e) => setUseLlm(e.target.checked)} className="accent-[#0F766E]" />
+            <Wand2 className="h-3.5 w-3.5 text-[#0F766E]" />
+            <span>AI on enroll</span>
+          </label>
+          <label className="inline-flex cursor-pointer items-center gap-1.5 text-slate-700" title="Include buyers flagged with foreign phone numbers (MX-invalid and noise domains are still skipped)">
+            <input type="checkbox" checked={includeFlagged} onChange={(e) => setIncludeFlagged(e.target.checked)} className="accent-amber-600" />
+            <span>Include foreign-phone flagged</span>
+          </label>
+          <label className="inline-flex items-center gap-1.5 text-slate-600">
+            <span>Batch:</span>
+            <select
+              value={batchLimit}
+              onChange={(e) => setBatchLimit(Number(e.target.value))}
+              className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[11px] font-semibold text-slate-800"
+            >
+              <option value={25}>25</option>
+              <option value={50}>50</option>
+              <option value={100}>100</option>
+              <option value={500}>All (up to 500)</option>
+            </select>
+          </label>
+        </div>
         <div className="flex items-center gap-2">
           <RefreshingPill show={loading && campaigns.length > 0} />
           <button
@@ -489,17 +585,26 @@ export default function OutreachPage() {
                       type="button"
                       onClick={() =>
                         void handleAction("Enroll", async () => {
-                          const res = await enrollCampaign(c.id, passcode, useLlm);
+                          const res = await enrollCampaign(c.id, passcode, useLlm, undefined, {
+                            autoSelectLimit: batchLimit,
+                            includeFlagged,
+                          });
                           if (c.id === activeCampaignId || !activeCampaignId) {
-                            await loadSequencesFor(c.id);
+                            await loadSequencesFor(c.id, 1, seqSearch);
                           }
-                          return `Enrolled ${res.enrolled} clean buyer(s) (${res.skipped.length} skipped as dup/foreign/invalid).`;
+                          const brk = res.skipped_breakdown
+                            ? Object.entries(res.skipped_breakdown)
+                                .map(([k, v]) => `${v} ${k.replace(/_/g, " ")}`)
+                                .join(", ")
+                            : "";
+                          return `Drafted ${res.enrolled} fresh buyer(s)${brk ? ` · skipped: ${brk}` : ""}.`;
                         })
                       }
                       disabled={busy}
                       className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60"
                     >
-                      <Play className="h-3.5 w-3.5" /> Enroll &amp; Draft
+                      <Play className="h-3.5 w-3.5" />
+                      {c.analytics.total_sequences > 0 ? "Draft Next Batch" : "Enroll & Draft"}
                     </button>
                     <button
                       type="button"
@@ -544,6 +649,18 @@ export default function OutreachPage() {
                   </div>
                 </div>
 
+                {c.eligibility ? (
+                  <p className="mt-2 rounded-lg border border-slate-100 bg-slate-50/80 px-2.5 py-1.5 text-[11px] text-slate-600">
+                    <span className="font-semibold text-slate-800">{c.eligibility.with_email}</span> buyer(s) with email in HS {c.hs_code} ({c.eligibility.total_buyers_hs} total) ·{" "}
+                    <span className="font-semibold text-[#0F766E]">{c.eligibility.eligible_unenrolled}</span> clean un-enrolled ready
+                    {c.eligibility.skipped_total > 0 ? (
+                      <span className="text-slate-500">
+                        {" "}· {c.eligibility.skipped_total} filtered ({Object.entries(c.eligibility.skipped_counts).map(([k, v]) => `${v} ${k.replace(/_/g, " ")}`).join(", ")})
+                      </span>
+                    ) : null}
+                  </p>
+                ) : null}
+
                 {c.analytics.total_sequences > 0 ? (
                   <div className="mt-4">
                     <div className="flex h-2 w-full overflow-hidden rounded-full bg-slate-100">
@@ -587,11 +704,21 @@ export default function OutreachPage() {
             campaigns={campaignsWithDrafts}
             onSelectCampaign={(id) => {
               setActiveCampaignId(id);
+              setSeqPage(1);
+              setSeqSearch("");
               setSubjectPicker(null);
             }}
             sequences={sequences}
             selectedSeqId={selectedSeqId}
             onSelectSeqId={setSelectedSeqId}
+            seqPage={seqPage}
+            seqPages={seqPages}
+            seqTotal={seqTotal}
+            onSeqPageChange={(p) => setSeqPage(p)}
+            onSeqSearchChange={(q) => {
+              setSeqSearch(q);
+              setSeqPage(1);
+            }}
             passcode={passcode}
             busy={busy}
             aiBusyId={aiBusyId}
@@ -618,6 +745,14 @@ export default function OutreachPage() {
               sequences={sequences}
               selectedSeqId={selectedSeqId}
               onSelectSeqId={setSelectedSeqId}
+              seqPage={seqPage}
+              seqPages={seqPages}
+              seqTotal={seqTotal}
+              onSeqPageChange={(p) => setSeqPage(p)}
+              onSeqSearchChange={(q) => {
+                setSeqSearch(q);
+                setSeqPage(1);
+              }}
               passcode={passcode}
               busy={busy}
               aiBusyId={aiBusyId}
@@ -655,9 +790,19 @@ export default function OutreachPage() {
                 <div>
                   <label className="mb-1 block font-semibold text-slate-700">Product / HS Code</label>
                   <select value={hsCode} onChange={(e) => setHsCode(e.target.value)} className="w-full rounded-lg border px-2.5 py-2">
-                    <option value="281511">HS 281511 · Caustic Soda</option>
-                    <option value="2840">HS 2840 · Borax</option>
-                    <option value="130120">HS 130120 · Gum Arabic</option>
+                    {products.length > 0 ? (
+                      products.map((p) => (
+                        <option key={p.hs_code} value={p.hs_code}>
+                          HS {p.hs_code} · {p.label}
+                        </option>
+                      ))
+                    ) : (
+                      <>
+                        <option value="281511">HS 281511 · Caustic Soda</option>
+                        <option value="2840">HS 2840 · Borax</option>
+                        <option value="130120">HS 130120 · Gum Arabic</option>
+                      </>
+                    )}
                   </select>
                 </div>
                 <div>
@@ -699,6 +844,14 @@ export default function OutreachPage() {
                   Safe DRY RUN mode
                 </label>
               </div>
+              <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-teal-200 bg-teal-50/70 px-3 py-2 font-medium text-[#0F766E]">
+                <input
+                  type="checkbox"
+                  checked={autoEnrollOnCreate}
+                  onChange={(e) => setAutoEnrollOnCreate(e.target.checked)}
+                />
+                Enroll &amp; draft up to {batchLimit} clean buyers immediately after creating campaign
+              </label>
             </div>
             <div className="flex justify-end gap-2 border-t pt-3">
               <button type="button" onClick={() => setNewOpen(false)} className="rounded-lg border px-4 py-2 text-xs font-medium">Cancel</button>

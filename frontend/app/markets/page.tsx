@@ -34,6 +34,7 @@ import {
   Wand2,
 } from "lucide-react";
 import PasscodeInput from "@/components/PasscodeInput";
+import { useProduct } from "@/components/ProductContext";
 import {
   ChartCardSkeleton,
   EmptyState,
@@ -65,8 +66,30 @@ const HS_OPTIONS = [
 
 export default function MarketsForecastPage() {
   const { notify } = useToast();
-  const [hsCode, setHsCode] = useState("281511");
+  const { activeHsCode, hydrated, products, setActiveHsCode } = useProduct();
+  const [hsCode, setHsCode] = useState(activeHsCode || "281511");
   const [horizon, setHorizon] = useState(2);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    const t = window.setTimeout(() => {
+      if (activeHsCode && activeHsCode !== hsCode) {
+        setHsCode(activeHsCode);
+        setBrief(null);
+      }
+    }, 0);
+    return () => window.clearTimeout(t);
+  }, [hydrated, activeHsCode, hsCode]);
+
+  const dynamicHsOptions = useMemo(() => {
+    if (products.length > 0) {
+      return products.map((p) => ({
+        code: p.hs_code,
+        label: `HS ${p.hs_code} · ${p.label}`,
+      }));
+    }
+    return HS_OPTIONS;
+  }, [products]);
   const [ts, setTs] = useState<MarketTimeseriesResponse | null>(null);
   const [fc, setFc] = useState<MarketForecastResponse | null>(null);
   const [brief, setBrief] = useState<MarketBriefResponse | null>(null);
@@ -83,6 +106,7 @@ export default function MarketsForecastPage() {
   }, []);
 
   const load = useCallback(async () => {
+    if (!hydrated) return;
     setLoading(true);
     try {
       const [tRes, fRes] = await Promise.all([
@@ -100,7 +124,7 @@ export default function MarketsForecastPage() {
     } finally {
       setLoading(false);
     }
-  }, [hsCode, horizon, focusCountry, notify]);
+  }, [hydrated, hsCode, horizon, focusCountry, notify]);
 
   useEffect(() => {
     const t = window.setTimeout(() => void load(), 0);
@@ -232,11 +256,15 @@ export default function MarketsForecastPage() {
       {/* HS Code & Horizon Controls */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap gap-1.5">
-          {HS_OPTIONS.map((opt) => (
+          {dynamicHsOptions.map((opt) => (
             <button
               key={opt.code}
               type="button"
-              onClick={() => { setHsCode(opt.code); setBrief(null); }}
+              onClick={() => {
+                setHsCode(opt.code);
+                setActiveHsCode(opt.code);
+                setBrief(null);
+              }}
               className={`rounded-full px-3 py-1.5 text-xs font-semibold transition ${
                 hsCode === opt.code
                   ? "bg-[#1B365D] text-white shadow-2xs"

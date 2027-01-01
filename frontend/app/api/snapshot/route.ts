@@ -12,11 +12,12 @@ const BACKEND_BASE_URL = (
 export async function GET(req: Request) {
   const { searchParams } = new URL(req.url);
   const fresh = searchParams.get("fresh") === "1";
+  const hsCode = (searchParams.get("hs_code") || "").trim();
 
   // Preferred path on Vercel: direct read from Google Sheets API v4 (zero Render cold-start wait)
   if (isDirectSheetsConfigured()) {
     try {
-      const snapshot = await readSnapshotDirectFromSheets();
+      const snapshot = await readSnapshotDirectFromSheets(hsCode);
       return NextResponse.json(snapshot, {
         headers: { "Cache-Control": "no-store" },
       });
@@ -25,7 +26,11 @@ export async function GET(req: Request) {
     }
   }
 
-  const upstreamUrl = `${BACKEND_BASE_URL}/api/snapshot${fresh ? "?fresh=true" : ""}`;
+  const upstreamQs = new URLSearchParams();
+  if (fresh) upstreamQs.set("fresh", "true");
+  if (hsCode) upstreamQs.set("hs_code", hsCode);
+  const qsStr = upstreamQs.toString();
+  const upstreamUrl = `${BACKEND_BASE_URL}/api/snapshot${qsStr ? `?${qsStr}` : ""}`;
   try {
     const upstream = await fetch(upstreamUrl, { cache: "no-store" });
     const rawText = await upstream.text();

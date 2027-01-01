@@ -258,7 +258,10 @@ export interface NavSummaryCounts {
   active_campaigns: number;
   unlabeled_buyers: number;
 }
-export const fetchNavSummary = () => reqJson<NavSummaryCounts>("/api/outreach/summary", undefined, 15_000);
+export const fetchNavSummary = (hsCode = "") => {
+  const qs = hsCode.trim() ? `?hs_code=${encodeURIComponent(hsCode.trim())}` : "";
+  return reqJson<NavSummaryCounts>(`/api/outreach/summary${qs}`, undefined, 15_000);
+};
 
 // Markets & Forecasts
 export interface MarketTimeseriesResponse {
@@ -335,9 +338,13 @@ export const fetchMarketBrief = (hsCode = "281511") =>
 
 // ML Studio
 export interface MlStatusResponse {
+  scope_hs_code?: string;
   total_buyers: number;
   human_labeled_count: number;
   ml_scored_count: number;
+  global_total_buyers?: number;
+  global_human_labeled_count?: number;
+  global_ml_scored_count?: number;
   human_label_threshold: number;
   lead_scorer_trained: boolean;
   lead_scorer_metrics: {
@@ -385,7 +392,10 @@ export interface ClustersResponse {
   }[];
 }
 
-export const fetchMlStatus = () => reqJson<MlStatusResponse>("/api/ml/status", undefined, DEFAULT_CACHE_TTL_MS);
+export const fetchMlStatus = (hsCode = "") => {
+  const qs = hsCode.trim() ? `?hs_code=${encodeURIComponent(hsCode.trim())}` : "";
+  return reqJson<MlStatusResponse>(`/api/ml/status${qs}`, undefined, DEFAULT_CACHE_TTL_MS);
+};
 export const fetchMlDistribution = (hsCode = "") =>
   reqJson<MlDistributionResponse>(`/api/ml/distribution${hsCode ? `?hs_code=${encodeURIComponent(hsCode)}` : ""}`, undefined, DEFAULT_CACHE_TTL_MS);
 export const fetchMlClusters = (hsCode = "") =>
@@ -412,12 +422,22 @@ export interface DraftQualityScore {
   warnings: string[];
 }
 
+export interface CampaignEligibility {
+  total_buyers_hs: number;
+  with_email: number;
+  already_enrolled: number;
+  eligible_unenrolled: number;
+  skipped_total: number;
+  skipped_counts: Record<string, number>;
+}
+
 export interface OutreachCampaign {
   id: number;
   name: string;
   hs_code: string;
   product_name: string;
   tone?: string;
+  eligibility?: CampaignEligibility;
   language?: string;
   max_touches: number;
   min_business_days: number;
@@ -528,7 +548,10 @@ export interface ReplyTriageResult {
   model_used: string;
 }
 
-export const fetchCampaigns = () => reqJson<{ items: OutreachCampaign[] }>("/api/outreach/campaigns", undefined, 15_000);
+export const fetchCampaigns = (hsCode = "") => {
+  const qs = hsCode.trim() ? `?hs_code=${encodeURIComponent(hsCode.trim())}` : "";
+  return reqJson<{ items: OutreachCampaign[] }>(`/api/outreach/campaigns${qs}`, undefined, 15_000);
+};
 export const createCampaign = (payload: Record<string, unknown>, passcode: string) =>
   reqJson<{ id: number; name: string }>("/api/outreach/campaigns", {
     method: "POST",
@@ -539,16 +562,23 @@ export const enrollCampaign = (
   campaignId: number,
   passcode: string,
   useLlm = true,
-  buyerIds?: number[]
+  buyerIds?: number[],
+  options: { autoSelectLimit?: number; includeFlagged?: boolean; requireMxValid?: boolean } = {}
 ) =>
-  reqJson<{ enrolled: number; skipped: { buyer_id: number; reason: string }[] }>(
+  reqJson<{
+    enrolled: number;
+    skipped: { buyer_id: number; reason: string }[];
+    skipped_breakdown?: Record<string, number>;
+  }>(
     `/api/outreach/campaigns/${campaignId}/enroll`,
     {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-Demo-Passcode": passcode },
       body: JSON.stringify({
         buyer_ids: buyerIds && buyerIds.length ? buyerIds : undefined,
-        auto_select_limit: 25,
+        auto_select_limit: options.autoSelectLimit ?? 100,
+        include_flagged: options.includeFlagged ?? false,
+        require_mx_valid: options.requireMxValid ?? false,
         use_llm: useLlm,
       }),
     }
@@ -665,10 +695,26 @@ export const updateSenderProfile = (payload: Partial<SenderProfileData>, passcod
     body: JSON.stringify(payload),
   });
 
-export const fetchCampaignSequences = (campaignId: number) =>
-  reqJson<{ campaign_id: number; campaign_name: string; items: OutreachSequence[] }>(
-    `/api/outreach/campaigns/${campaignId}/sequences`
-  );
+export const fetchCampaignSequences = (
+  campaignId: number,
+  params: { page?: number; limit?: number; search?: string; status?: string } = {}
+) => {
+  const qs = new URLSearchParams();
+  if (params.page) qs.set("page", String(params.page));
+  if (params.limit) qs.set("limit", String(params.limit));
+  if (params.search?.trim()) qs.set("search", params.search.trim());
+  if (params.status?.trim()) qs.set("status", params.status.trim());
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return reqJson<{
+    campaign_id: number;
+    campaign_name: string;
+    items: OutreachSequence[];
+    total: number;
+    page: number;
+    limit: number;
+    pages: number;
+  }>(`/api/outreach/campaigns/${campaignId}/sequences${suffix}`);
+};
 
 export const deleteCampaignApi = (campaignId: number, passcode: string) =>
   reqJson<{ deleted: number }>(`/api/outreach/campaigns/${campaignId}`, {

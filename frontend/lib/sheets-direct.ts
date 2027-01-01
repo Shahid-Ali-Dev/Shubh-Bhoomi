@@ -9,11 +9,15 @@ import type {
   SupplierShare,
 } from "./types";
 
+const SHEET_SOURCES = "Sources_Methodology";
+const SHEET_HISTORY = "Run_History";
 const TAB_MARKETS = "1_Target_Markets";
 const TAB_BUYERS = "2_Verified_Buyers";
 const TAB_SOURCES = "3_Sources_Methodology";
 const TAB_INSIGHTS = "4_AI_Insights";
 const TAB_HISTORY = "5_Run_History";
+const HS_TAB_RE = /^(\d{4,6})_([A-Za-z0-9]+)_(Markets|Buyers|Insights|Review)$/;
+const DEFAULT_HS = "281511";
 
 const HYPERLINK_RE = /^=HYPERLINK\(\s*"((?:[^"]|"")*)"\s*,\s*"((?:[^"]|"")*)"\s*\)$/i;
 const SUPPLIER_RE = /(?:\d+\.\s*)?([^$(;]+?)\s*\(\$([\d.]+)M\s*\/\s*([\d.]+)%\)/g;
@@ -188,14 +192,14 @@ function parseInsights(rows: Record<string, string>[]): InsightsData | null {
   return out;
 }
 
-export async function readSnapshotDirectFromSheets(): Promise<SnapshotResponse> {
+export async function readSnapshotDirectFromSheets(requestedHs = ""): Promise<SnapshotResponse> {
   const sheetId = extractSheetId(process.env.GOOGLE_SHEET_ID || "");
   const rawCreds = process.env.GOOGLE_SERVICE_ACCOUNT_JSON || "";
   const token = await getAccessToken(rawCreds);
   const sheetUrl = `https://docs.google.com/spreadsheets/d/${sheetId}/edit`;
   const headers = { Authorization: `Bearer ${token}` };
 
-  // Inspect existing tab names first so optional tabs never cause HTTP 400
+  // Inspect existing tab names first so Option A multi-HS tabs resolve accurately
   const metaResp = await fetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${sheetId}?fields=sheets.properties.title`,
     { headers, cache: "no-store" }
@@ -209,15 +213,95 @@ export async function readSnapshotDirectFromSheets(): Promise<SnapshotResponse> 
   const titles = new Set(
     (metaJson.sheets || []).map((s) => s.properties?.title || "").filter(Boolean)
   );
-  const wanted = [TAB_MARKETS, TAB_BUYERS, TAB_SOURCES, TAB_INSIGHTS, TAB_HISTORY].filter(
-    (t) => titles.has(t)
+
+  // Discover Option A tab groups: {hs}_{short}_{Markets|Buyers|Insights|Review}
+  const groups: Record<string, { markets?: string; buyers?: string; insights?: string; review?: string }> = {};
+  for (const t of titles) {
+    const m = t.match(HS_TAB_RE);
+    if (!m) continue;
+    const [, code, , kind] = m;
+    const key = kind.toLowerCase() as "markets" | "buyers" | "insights" | "review";
+    if (!groups[code]) groups[code] = {};
+    groups[code][key] = t;
+  }
+
+  const groupCodes = Object.keys(groups).sort();
+  const reqHs = requestedHs.trim();
+  let activeHs = reqHs || DEFAULT_HS;
+  let useOptionA = false;
+
+  if (groupCodes.length > 0) {
+    if (reqHs && groups[reqHs]) {
+      activeHs = reqHs;
+      useOptionA = true;
+    } else if (!reqHs) {
+      activeHs = groups[DEFAULT_HS] ? DEFAULT_HS : groupCodes[0];
+      useOptionA = true;
+    } else {
+      return {
+        sheet_url: sheetUrl,
+        last_updated: "",
+        hs_code: reqHs,
+        period: "2024",
+        active_product: `HS ${reqHs}`,
+        kpis: {
+          total_import_usd: 0,
+          markets_count: 0,
+          weighted_india_share_pct: 0,
+          buyers_count: 0,
+          verified_sites_count: 0,
+          buyers_with_email: 0,
+          buyers_with_whatsapp: 0,
+          direct_contact_pct: 0,
+        },
+        markets: [],
+        buyers: [],
+        sources: [],
+        insights: null,
+        history: [],
+      };
+    }
+  } else if (reqHs && reqHs !== DEFAULT_HS) {
+    return {
+      sheet_url: sheetUrl,
+      last_updated: "",
+      hs_code: reqHs,
+      period: "2024",
+      active_product: `HS ${reqHs}`,
+      kpis: {
+        total_import_usd: 0,
+        markets_count: 0,
+        weighted_india_share_pct: 0,
+        buyers_count: 0,
+        verified_sites_count: 0,
+        buyers_with_email: 0,
+        buyers_with_whatsapp: 0,
+        direct_contact_pct: 0,
+      },
+      markets: [],
+      buyers: [],
+      sources: [],
+      insights: null,
+      history: [],
+    };
+  }
+
+  const mktTab = useOptionA ? (groups[activeHs]?.markets || "") : TAB_MARKETS;
+  const buyTab = useOptionA ? (groups[activeHs]?.buyers || "") : TAB_BUYERS;
+  const insTab = useOptionA ? (groups[activeHs]?.insights || "") : TAB_INSIGHTS;
+  const srcTab = titles.has(SHEET_SOURCES) ? SHEET_SOURCES : TAB_SOURCES;
+  const histTab = titles.has(SHEET_HISTORY) ? SHEET_HISTORY : TAB_HISTORY;
+
+  const wanted = [mktTab, buyTab, srcTab, insTab, histTab].filter(
+    (t) => Boolean(t) && titles.has(t)
   );
 
   if (!wanted.length) {
     return {
       sheet_url: sheetUrl,
       last_updated: "",
-      active_product: "HS 281511 — Solid Caustic Soda Flakes",
+      hs_code: activeHs,
+      active_product: `HS ${activeHs}`,
       kpis: {
         total_import_usd: 0,
         markets_count: 0,
@@ -256,16 +340,19 @@ export async function readSnapshotDirectFromSheets(): Promise<SnapshotResponse> 
   });
 
   const markets: MarketRow[] = [];
-  for (const r of rowsToRecords(byTab[TAB_MARKETS])) {
+  for (const r of rowsToRecords(byTab[mktTab])) {
     const country = stripLeadingQuote(r["Country"]).trim();
     if (!country || country.toUpperCase().startsWith("TOTAL")) continue;
     const apiLink = parseHyperlink(r["Primary API Endpoint"]);
-    const supText = stripLeadingQuote(r["Top 3 Supplying Countries (UN Comtrade 2024)"]);
+    const supText = stripLeadingQuote(
+      r["Top 3 Supplying Countries"] || r["Top 3 Supplying Countries (UN Comtrade 2024)"]
+    );
+    const usdRaw = r["Total Import Value (USD)"] ?? r["2024 Total Import Value (USD)"];
     const suppliers = parseSuppliers(supText);
     const indiaShare = suppliers.find((s) => s.name.toLowerCase() === "india")?.share_pct || 0;
     markets.push({
       country,
-      import_value_usd: parseUsd(r["2024 Total Import Value (USD)"]),
+      import_value_usd: parseUsd(usdRaw),
       top_suppliers_text: supText,
       top_suppliers: suppliers,
       india_share_pct: indiaShare,
@@ -277,7 +364,7 @@ export async function readSnapshotDirectFromSheets(): Promise<SnapshotResponse> 
   }
 
   const buyers: BuyerRow[] = [];
-  for (const r of rowsToRecords(byTab[TAB_BUYERS])) {
+  for (const r of rowsToRecords(byTab[buyTab])) {
     const company = stripLeadingQuote(r["Company Name"]).trim();
     if (!company) continue;
     const site = parseHyperlink(r["Official Website"]);
@@ -307,25 +394,33 @@ export async function readSnapshotDirectFromSheets(): Promise<SnapshotResponse> 
     });
   }
 
-  const sources: SourceRow[] = rowsToRecords(byTab[TAB_SOURCES]).map((r) => {
-    const link = parseHyperlink(r["URL"]);
-    return {
-      dataset: stripLeadingQuote(r["Dataset"]),
-      source: stripLeadingQuote(r["Source"]),
-      url_label: link.label,
-      url: link.url,
-      notes: stripLeadingQuote(r["Notes"]),
-    };
-  });
+  const sources: SourceRow[] = rowsToRecords(byTab[srcTab])
+    .filter((r) => {
+      const rHs = stripLeadingQuote(r["HS Code"]).trim();
+      return !rHs || rHs === activeHs;
+    })
+    .map((r) => {
+      const link = parseHyperlink(r["URL"]);
+      return {
+        dataset: stripLeadingQuote(r["Dataset"]),
+        source: stripLeadingQuote(r["Source"]),
+        url_label: link.label,
+        url: link.url,
+        notes: stripLeadingQuote(r["Notes"]),
+      };
+    });
 
-  const insights = parseInsights(rowsToRecords(byTab[TAB_INSIGHTS]));
-  const history = rowsToRecords(byTab[TAB_HISTORY]).map((rec) => {
+  const insights = parseInsights(rowsToRecords(byTab[insTab]));
+  const allHistory = rowsToRecords(byTab[histTab]).map((rec) => {
     const clean: Record<string, string> = {};
     Object.entries(rec).forEach(([k, v]) => {
       clean[k] = stripLeadingQuote(v);
     });
     return clean;
   });
+  const history = useOptionA
+    ? allHistory.filter((h) => (h["Product / HS Code"] || "").includes(`HS ${activeHs}`))
+    : allHistory;
 
   const totalUsd = markets.reduce((acc, m) => acc + m.import_value_usd, 0);
   const buyersCount = buyers.length;
@@ -340,8 +435,10 @@ export async function readSnapshotDirectFromSheets(): Promise<SnapshotResponse> 
   return {
     sheet_url: sheetUrl,
     last_updated: history[0]?.["Timestamp (UTC)"] || buyers[0]?.verified_at || "",
+    hs_code: activeHs,
+    period: history[0]?.["Period"] || "2024",
     active_product:
-      history[0]?.["Product / HS Code"] || "HS 281511 — Solid Caustic Soda Flakes",
+      history[0]?.["Product / HS Code"] || `HS ${activeHs} — Commodity Intelligence`,
     kpis: {
       total_import_usd: totalUsd,
       markets_count: markets.length,

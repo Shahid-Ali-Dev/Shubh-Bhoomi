@@ -72,6 +72,11 @@ export default function DraftStudioPanel({
   mode = "inline",
   onExpand,
   onClose,
+  seqPage = 1,
+  seqPages = 1,
+  seqTotal,
+  onSeqPageChange,
+  onSeqSearchChange,
 }: {
   campaign: OutreachCampaign | null;
   campaigns?: OutreachCampaign[];
@@ -93,6 +98,11 @@ export default function DraftStudioPanel({
   mode?: "inline" | "modal";
   onExpand?: () => void;
   onClose?: () => void;
+  seqPage?: number;
+  seqPages?: number;
+  seqTotal?: number;
+  onSeqPageChange?: (page: number) => void;
+  onSeqSearchChange?: (search: string) => void;
 }) {
   const [seqSearch, setSeqSearch] = useState("");
   const [touchFilter, setTouchFilter] = useState<number | "all">("all");
@@ -101,6 +111,8 @@ export default function DraftStudioPanel({
   const [editBody, setEditBody] = useState("");
 
   const filteredSequences = useMemo(() => {
+    // When server-side search handler is provided, backend already filtered this page
+    if (onSeqSearchChange) return sequences;
     const q = seqSearch.trim().toLowerCase();
     if (!q) return sequences;
     return sequences.filter(
@@ -109,7 +121,8 @@ export default function DraftStudioPanel({
         s.country.toLowerCase().includes(q) ||
         s.recipient_email.toLowerCase().includes(q)
     );
-  }, [sequences, seqSearch]);
+  }, [sequences, seqSearch, onSeqSearchChange]);
+  const totalCount = seqTotal ?? sequences.length;
 
   const selectedSeq = sequences.find((s) => s.id === selectedSeqId) || null;
   const selectedSeqIdx = filteredSequences.findIndex((s) => s.id === selectedSeqId);
@@ -144,7 +157,7 @@ export default function DraftStudioPanel({
             Draft Studio{campaign ? ` · ${campaign.name}` : ""}
           </h2>
           <p className="truncate text-xs text-slate-500">
-            {sequences.length} buyer(s)
+            {totalCount} buyer(s)
             {campaign ? ` · Campaign #${campaign.id}` : ""} · Anti-spam scoring, AI rewrite toolbar, WhatsApp &amp; direct Brevo send
           </p>
         </div>
@@ -241,8 +254,12 @@ export default function DraftStudioPanel({
               <Search className="absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
               <input
                 value={seqSearch}
-                onChange={(e) => setSeqSearch(e.target.value)}
-                placeholder={`Filter ${sequences.length} buyers…`}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setSeqSearch(val);
+                  onSeqSearchChange?.(val);
+                }}
+                placeholder={`Filter ${totalCount} buyers…`}
                 className="w-full rounded-lg border border-slate-200 bg-white py-1.5 pr-2 pl-8 text-xs focus:border-[#0F766E] focus:outline-none"
               />
             </div>
@@ -291,6 +308,29 @@ export default function DraftStudioPanel({
               <p className="px-2 py-6 text-center text-[11px] text-slate-400">No matching buyers.</p>
             ) : null}
           </div>
+          {onSeqPageChange && seqPages > 1 ? (
+            <div className="flex shrink-0 items-center justify-between border-t border-slate-200 bg-white px-2.5 py-1.5 text-[10.5px] text-slate-600">
+              <button
+                type="button"
+                disabled={seqPage <= 1 || busy}
+                onClick={() => onSeqPageChange(Math.max(1, seqPage - 1))}
+                className="inline-flex items-center gap-0.5 rounded border border-slate-200 px-2 py-0.5 font-semibold hover:bg-slate-50 disabled:opacity-40"
+              >
+                <ChevronLeft className="h-3 w-3" /> Prev
+              </button>
+              <span className="font-semibold tabular-nums">
+                Page {seqPage}/{seqPages} · {totalCount}
+              </span>
+              <button
+                type="button"
+                disabled={seqPage >= seqPages || busy}
+                onClick={() => onSeqPageChange(Math.min(seqPages, seqPage + 1))}
+                className="inline-flex items-center gap-0.5 rounded border border-slate-200 px-2 py-0.5 font-semibold hover:bg-slate-50 disabled:opacity-40"
+              >
+                Next <ChevronRight className="h-3 w-3" />
+              </button>
+            </div>
+          ) : null}
         </div>
 
         {/* Right Full 5-Step AI Editor */}

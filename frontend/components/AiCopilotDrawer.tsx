@@ -44,6 +44,7 @@ interface AiCopilotDrawerProps {
   open: boolean;
   onClose: () => void;
   snapshot: SnapshotResponse | null;
+  hsCode?: string;
   backendStatus: BackendStatus;
   onRetryBackend: () => void;
   pendingPrompt: string | null;
@@ -104,6 +105,7 @@ export default function AiCopilotDrawer({
   open,
   onClose,
   snapshot,
+  hsCode = "",
   backendStatus,
   onRetryBackend,
   pendingPrompt,
@@ -162,6 +164,7 @@ export default function AiCopilotDrawer({
       try {
         const res = await sendAiChatMessage({
           message: trimmed,
+          hs_code: hsCode || snapshot?.hs_code || "",
           history: historyForApi,
           snapshot_context: snapshot,
         });
@@ -181,7 +184,7 @@ export default function AiCopilotDrawer({
         setSending(false);
       }
     },
-    [backendStatus, messages, sending, snapshot]
+    [backendStatus, hsCode, messages, sending, snapshot]
   );
 
   // Consume external quick-prompts (from BuyersTable / MarketCards) asynchronously

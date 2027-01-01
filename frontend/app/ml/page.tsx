@@ -33,6 +33,7 @@ import {
   ThumbsUp,
 } from "lucide-react";
 import PasscodeInput from "@/components/PasscodeInput";
+import { useProduct } from "@/components/ProductContext";
 import {
   ChartCardSkeleton,
   EmptyState,
@@ -131,6 +132,7 @@ function friendlyFeatureName(raw: string): string {
 
 export default function MlStudioPage() {
   const { notify } = useToast();
+  const { activeHsCode, hydrated } = useProduct();
   const [tab, setTab] = useState<"overview" | "distribution" | "active_learning" | "clusters">("overview");
   const [status, setStatus] = useState<MlStatusResponse | null>(null);
   const [dist, setDist] = useState<MlDistributionResponse | null>(null);
@@ -166,22 +168,24 @@ export default function MlStudioPage() {
   }, []);
 
   const load = useCallback(async () => {
+    if (!hydrated) return;
     setLoading(true);
     try {
       const [s, d, c] = await Promise.all([
-        fetchMlStatus(),
-        fetchMlDistribution(),
-        fetchMlClusters(),
+        fetchMlStatus(activeHsCode),
+        fetchMlDistribution(activeHsCode),
+        fetchMlClusters(activeHsCode),
       ]);
       setStatus(s);
       setDist(d);
       setClusters(c);
+      setDeckIdx(0);
     } catch (err) {
       notify(err instanceof Error ? err.message : "Could not load ML status.", "error");
     } finally {
       setLoading(false);
     }
-  }, [notify]);
+  }, [hydrated, activeHsCode, notify]);
 
   useEffect(() => {
     const t = window.setTimeout(() => void load(), 0);
@@ -223,13 +227,13 @@ export default function MlStudioPage() {
         await postBuyerLabel(currentCard.id, label, passcode);
         notify(`${currentCard.company_name} marked as ${label === "qualified" ? "Good Buyer" : "Not a Fit"}`, "success");
         setDeckIdx((i) => i + 1);
-        const s = await fetchMlStatus();
+        const s = await fetchMlStatus(activeHsCode);
         setStatus(s);
       } catch (err) {
         notify(err instanceof Error ? err.message : "Could not save review — check passcode.", "error");
       }
     },
-    [currentCard, passcode, queue.length, notify]
+    [currentCard, passcode, queue.length, activeHsCode, notify]
   );
 
   useEffect(() => {
@@ -250,7 +254,7 @@ export default function MlStudioPage() {
     ? `${Math.round(metrics.best_metrics.precision_at_20 * 20)}/20`
     : "—";
   const pctLabels = status
-    ? Math.min(100, Math.round((status.human_labeled_count / status.human_label_threshold) * 100))
+    ? Math.min(100, Math.round(((status.global_human_labeled_count ?? status.human_labeled_count) / status.human_label_threshold) * 100))
     : 0;
   const chartComparison = (metrics?.model_comparison || []).map((m) => ({
     model: m.model,
@@ -299,9 +303,9 @@ export default function MlStudioPage() {
       ) : (
         <KpiRibbon count={4}>
           <KpiCard
-            label="Buyers Scored"
+            label={`HS ${activeHsCode} Buyers`}
             value={status?.total_buyers ?? 0}
-            sub={`${status?.ml_scored_count ?? 0} ranked by AI`}
+            sub={`${status?.ml_scored_count ?? 0} scored · ${status?.global_total_buyers ?? status?.total_buyers ?? 0} global`}
             icon={Layers}
             tone="navy"
           />
@@ -322,7 +326,7 @@ export default function MlStudioPage() {
           <div className="flex flex-col justify-between bg-white px-3.5 py-3 sm:px-4 sm:py-3.5">
             <div className="flex items-center justify-between gap-2">
               <p className="truncate text-[10px] font-semibold uppercase tracking-wide text-slate-500">
-                Your Reviews ({status?.human_labeled_count ?? 0}/{status?.human_label_threshold ?? 40})
+                Global Reviews ({status?.global_human_labeled_count ?? status?.human_labeled_count ?? 0}/{status?.human_label_threshold ?? 40})
               </p>
               <RefreshingPill show={loading && Boolean(status)} />
             </div>
@@ -341,6 +345,20 @@ export default function MlStudioPage() {
           </div>
         </KpiRibbon>
       )}
+
+      {/* Scope Banner: Global Lead Scorer vs HS-Scoped Views */}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-[11.5px] text-slate-600 shadow-2xs">
+        <p>
+          <strong className="text-slate-900">Viewing HS {activeHsCode}:</strong> Tiers (A–D), Review Queue, and Industry Groups show{" "}
+          <strong className="text-[#0F766E]">{status?.total_buyers ?? 0}</strong> buyer(s) in this chemical.
+          {" "}The lead-scoring model trains <strong className="text-slate-900">globally across all {status?.global_total_buyers ?? status?.total_buyers ?? 0} buyers</strong> because website health, MX, and contact signals apply to every export commodity.
+        </p>
+        {status && status.total_buyers === 0 ? (
+          <Link href="/" className="shrink-0 font-semibold text-[#1B365D] hover:underline">
+            Run research for HS {activeHsCode} →
+          </Link>
+        ) : null}
+      </div>
 
       {/* Plain-English Quick Guide */}
       <div className="grid grid-cols-1 gap-2.5 rounded-xl border border-blue-100 bg-gradient-to-r from-blue-50/70 via-white to-teal-50/60 px-4 py-3 text-[11.5px] text-slate-700 sm:grid-cols-3">
